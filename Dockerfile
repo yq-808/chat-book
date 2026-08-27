@@ -6,7 +6,8 @@
 #
 # React is a devDependency on purpose: it is compiled INTO web/dist by Vite at
 # build time, so the runtime image has no framework in it at all. Same for the
-# S3 client, which is `src/core/storage/s3.ts` and node's own `fetch`.
+# bucket clients — `src/core/storage/{gcs,s3}.ts` and node's own `fetch`, no
+# cloud SDK on either side.
 
 # --- build -----------------------------------------------------------------
 FROM node:22-slim AS build
