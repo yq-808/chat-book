@@ -137,6 +137,30 @@ pnpm deploy -- --content-only  # just the content
 parsed before it is uploaded — a stray trailing comma reaching the bucket shows
 up as a pack missing from the shelf, discovered from a phone, in a pub.
 
+### The one step that is not in this script
+
+IAP needs an OAuth client, and a project outside an Organization cannot be given
+one from the command line: Google shut down the IAP OAuth Admin APIs on 19 March
+2026. So the first deployment into a fresh project needs one manual pass, once,
+in the console:
+
+1. **Google Auth Platform → Branding** — configure it as *External*, with an app
+   name and a support email.
+2. **Cloud Run → the service → Security** — set the ingress gate to IAP.
+3. Grant yourself access, which the CLI *can* do:
+
+   ```bash
+   gcloud iap web add-iam-policy-binding --resource-type=cloud-run      --service=chat-book --region=asia-east1 --project=YOUR_PROJECT      --member="user:you@example.com" --role="roles/iap.httpsResourceAccessor"
+   ```
+
+Until step 1 is done, IAP answers every request with `502 Empty Google Account
+OAuth client ID(s)/secret(s)`. That is a missing consent screen, not a broken
+container — the revision underneath is serving fine.
+
+`APP_PASSWORD` is the other way in, and needs no console: HTTP Basic over the
+whole site, with the service publicly reachable and the app doing the gating.
+Weaker than IAP, and the reason the choice is deliberate rather than defaulted.
+
 `pnpm push` never uploads `marks/`. Those are written by the deployed app as you
 tap, so a laptop's copy is always the older one — pushing it would silently
 un-star whatever you starred on your phone this week.
