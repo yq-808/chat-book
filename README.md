@@ -157,6 +157,29 @@ Until step 1 is done, IAP answers every request with `502 Empty Google Account
 OAuth client ID(s)/secret(s)`. That is a missing consent screen, not a broken
 container — the revision underneath is serving fine.
 
+If you enabled IAP *before* creating the consent screen, the 502 outlives step
+1: IAP bound an empty OAuth client at enable time and caches it, and a brand
+created afterwards does not backfill it. Make it re-read the brand:
+
+```bash
+gcloud run services update chat-book --project YOUR_PROJECT --region asia-east1 --no-iap
+gcloud run services update chat-book --project YOUR_PROJECT --region asia-east1 --iap
+```
+
+The service stays `--no-allow-unauthenticated` across both, so the off-window
+still requires IAM auth rather than opening the site. Reaching for
+`--allow-unauthenticated` would clear the 502 by removing the gate entirely,
+which is the opposite of the point.
+
+This is not propagation lag — waiting does not fix it, so do not wait for it the
+way you would for a fresh project's IAM bindings. Check with:
+
+```bash
+curl -s -o /dev/null -w "%{http_code} %{redirect_url}\n" https://YOUR_SERVICE_URL/
+```
+
+You want a `302` to `accounts.google.com` carrying a real `client_id=`.
+
 `APP_PASSWORD` is the other way in, and needs no console: HTTP Basic over the
 whole site, with the service publicly reachable and the app doing the gating.
 Weaker than IAP, and the reason the choice is deliberate rather than defaulted.
