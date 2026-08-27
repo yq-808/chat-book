@@ -1,0 +1,187 @@
+/*
+ * The topic card — the one component the whole app exists to render.
+ *
+ * Two sizes of the same thing. `.big` is the picker's single card, set at a size
+ * meant to be read across a table; the default is the list row you scan through
+ * on the shelf and on a person's page.
+ */
+
+.topic {
+  position: relative;
+  border-radius: var(--radius);
+  border: 1px solid var(--rule);
+  box-shadow: var(--shadow-sm);
+  padding: var(--s4) var(--s4) var(--s4) var(--s5);
+  margin-bottom: var(--s3);
+}
+
+/* The source line: which pack or which person this came from. */
+.topic .from {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  margin-bottom: var(--s2);
+}
+.topic .from .emoji {
+  font-size: 14px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+/* Pushed right, so the star and the "asked before" note share the line rather
+   than costing a row of their own. `auto` also does the right thing inside a
+   pack, where the source label is suppressed and this is the row's only child. */
+.topic .from .end {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.topic .opener {
+  font-family: var(--font-read);
+  font-size: 17px;
+  line-height: 1.45;
+  color: var(--ink);
+  margin: 0;
+  /* An opener is a sentence someone will read out. Hyphenation would break it
+     mid-word, which is exactly the stumble the app is trying to prevent. */
+  hyphens: none;
+}
+
+/*
+ * The follow-ups.
+ *
+ * Shown rather than hidden behind a tap, and the reason is the failure they
+ * exist for: one question buys thirty seconds, and the silence comes back while
+ * your phone is now in your pocket. Having the next two already on screen is the
+ * difference between a topic and a conversation.
+ */
+.topic .next {
+  list-style: none;
+  margin: var(--s3) 0 0;
+  padding: 0;
+  border-top: 1px dashed var(--rule);
+  padding-top: var(--s3);
+}
+.topic .next li {
+  position: relative;
+  padding-left: 18px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink-soft);
+}
+.topic .next li + li {
+  margin-top: 7px;
+}
+.topic .next li::before {
+  content: "→";
+  position: absolute;
+  left: 0;
+  color: var(--ink-faint);
+}
+
+/* The picker's card ------------------------------------------------------- */
+.topic.big {
+  padding: var(--s5) var(--s5) var(--s5) var(--s6);
+  box-shadow: var(--shadow);
+  /* Ruled lines are set to the opener's line box, so the writing sits on them. */
+  --line: 33px;
+  /*
+   * The margin rule, restated here rather than left to `.margined` in theme.css.
+   * `.topic` above sets the `border` SHORTHAND, which resets all four edges, and
+   * this stylesheet loads after theme.css — so the two rules tie on specificity
+   * and source order decides. The red line simply did not appear, with nothing
+   * to indicate why.
+   */
+  border-left: 2px solid color-mix(in srgb, var(--margin-red) 55%, transparent);
+}
+.topic.big .opener {
+  font-size: 23px;
+  line-height: 33px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+}
+.topic.big .next {
+  margin-top: var(--s4);
+  padding-top: var(--s4);
+}
+/* One follow-up per ruled line. Setting the line box to `--line` rather than to
+   something typographically tighter is what puts them ON the rules instead of
+   drifting across them — which is the whole difference between ruled paper and a
+   card with stripes behind it. The gap between items goes to zero for the same
+   reason: the rule spacing IS the gap. */
+.topic.big .next li {
+  font-size: 14.5px;
+  line-height: var(--line);
+}
+.topic.big .next li + li {
+  margin-top: 0;
+}
+/* The dashed divider is dropped once the rules line up — two horizontal lines
+   a few pixels apart read as a mistake. */
+.topic.big .next {
+  border-top: none;
+}
+
+/* A card the picker has just dealt, easing in. Short and small — enough to read
+   as "a new one", not enough to wait for. */
+@keyframes deal {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.topic.big.dealt {
+  animation: deal 0.18s ease-out;
+}
+
+/* A row that is also a link (the shelf, a person's list). */
+.topic.tappable {
+  cursor: pointer;
+  background: var(--paper);
+}
+.topic.tappable:active {
+  background: var(--paper-2);
+}
+
+/* The star. A button rather than a decoration, so it is 44px in every direction
+   even though the glyph is 17. */
+.star-btn {
+  min-height: 0;
+  padding: 6px;
+  margin: -6px;
+  line-height: 1;
+  font-size: 17px;
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: var(--ink-faint);
+}
+.star-btn.on {
+  color: var(--gold);
+}
+.star-btn:hover:not(:disabled) {
+  border: none;
+  background: none;
+}
+
+@media (min-width: 720px) {
+  .topic.big .opener {
+    font-size: 25px;
+    line-height: 36px;
+  }
+  .topic.big {
+    --line: 36px;
+  }
+}

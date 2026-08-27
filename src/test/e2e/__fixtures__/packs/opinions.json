@@ -1,0 +1,13 @@
+{
+  "title": "Opinions",
+  "blurb": "Cheerful disagreement.",
+  "emoji": "🔥",
+  "topics": [
+    {
+      "id": "overrated",
+      "depth": "medium",
+      "opener": "FIXTURE What's the most overrated thing everyone loves?"
+    },
+    { "id": "hill", "depth": "medium", "opener": "FIXTURE What's your pointless hill to die on?" }
+  ]
+}

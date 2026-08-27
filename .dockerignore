@@ -1,0 +1,27 @@
+# Secrets and local state must never enter the image or the build context.
+.env
+.env.*
+!.env.example
+data/
+
+# Reproduced inside the build, or irrelevant to it.
+node_modules/
+dist/
+web/dist/
+.git/
+.gitignore
+
+# Local tooling / OS cruft
+.claude/
+.DS_Store
+test-results/
+playwright-report/
+**/*.test.ts
+# Browser tests: the specs, their harness and their fixture store are all
+# test-only, and tsconfig.json already keeps src/test/ out of dist/.
+**/*.spec.ts
+src/test/
+playwright.config.ts
+
+# Docs and plans
+*.md

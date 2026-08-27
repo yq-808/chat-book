@@ -1,0 +1,3 @@
+allowBuilds:
+  # tsx runs TypeScript through esbuild, so its native binary must be built.
+  esbuild: true

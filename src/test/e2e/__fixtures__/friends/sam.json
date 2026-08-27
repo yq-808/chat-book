@@ -1,0 +1,15 @@
+{
+  "name": "Sam",
+  "emoji": "🎧",
+  "note": "FIXTURE Flatmate 2019-22.",
+  "packs": ["rescue"],
+  "avoid": ["FIXTURE The old flat's deposit"],
+  "topics": [
+    {
+      "id": "the-move",
+      "depth": "medium",
+      "opener": "FIXTURE How's the new place settling in?",
+      "followups": ["FIXTURE What's still in boxes?"]
+    }
+  ]
+}

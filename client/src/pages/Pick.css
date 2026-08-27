@@ -1,0 +1,56 @@
+/* The picker. Everything here serves one shape: scope at the top, one card in
+ * the middle, the action under your thumb. */
+
+.pick-actions {
+  display: flex;
+  gap: var(--s2);
+  margin-top: var(--s4);
+}
+/* "Another" takes the width because it is the button pressed ninety percent of
+   the time, and a thumb finds a wide target without being aimed. */
+.pick-actions .another {
+  flex: 1;
+}
+.pick-actions .used {
+  flex: none;
+  padding-inline: var(--s4);
+}
+.pick-actions .used.on {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: var(--accent-soft);
+}
+
+.pick-count {
+  margin-top: var(--s3);
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--s3);
+  color: var(--ink-faint);
+  font-size: 12px;
+}
+
+/* A separator inside the scope strip, between "who" and "how deep". */
+.strip .divider {
+  width: 1px;
+  align-self: stretch;
+  margin: 4px 2px;
+  background: var(--rule);
+}
+
+/*
+ * The placeholder that holds the card's space while the next one loads.
+ *
+ * A spinner would be wrong here. The gap between "Another" and the new card is
+ * ~100ms on a bucket, and the layout collapsing and reopening across it is far
+ * more distracting than the wait — especially since the button under your thumb
+ * would move. So the box keeps its height and the old card simply fades.
+ */
+.pick-card {
+  min-height: 200px;
+}
+.pick-card.waiting {
+  opacity: 0.45;
+  transition: opacity 0.12s;
+}

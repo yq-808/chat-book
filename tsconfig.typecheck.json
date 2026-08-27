@@ -1,0 +1,12 @@
+{
+  // The BUILD config with nothing excluded and nothing emitted: `pnpm typecheck`
+  // must see the tests and the e2e harness, which `tsconfig.json` deliberately
+  // keeps out of dist/.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false
+  },
+  "exclude": ["node_modules", "dist"]
+}

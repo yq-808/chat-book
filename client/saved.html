@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!-- `viewport-fit=cover` lets the fixed bottom bar reach the physical edge of
+         a notched phone; theme.css pads it back with env(safe-area-inset-bottom). -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <!-- The two colours the browser chrome takes, so the paper stock continues
+         past the top of the page rather than meeting a white or black band. -->
+    <meta name="theme-color" content="#f3ece1" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#131210" media="(prefers-color-scheme: dark)" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Chat Book" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E★%3C/text%3E%3C/svg%3E" />
+    <title>Saved · Chat Book</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.saved.tsx"></script>
+  </body>
+</html>

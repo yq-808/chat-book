@@ -1,0 +1,18 @@
+node_modules/
+dist/
+web/dist/
+.env
+.env.*
+!.env.example
+# Which GCP project this copy deploys to. Not a secret, but it names an account
+# rather than describing the code. `deploy.env.example` is the template.
+scripts/deploy.env
+test-results/
+playwright-report/
+.DS_Store
+
+# The notebook itself. Topics are personal — what you plan to say to whom, and
+# what not to bring up — so the working copy stays out of git. `data/*.example.json`
+# is the shape; `pnpm push` moves the real thing to the bucket.
+data/
+!data/.gitkeep

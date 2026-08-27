@@ -1,0 +1,23 @@
+{
+  "title": "Rescue",
+  "blurb": "The room just went quiet.",
+  "emoji": "🛟",
+  "topics": [
+    {
+      "id": "week-thing",
+      "depth": "light",
+      "opener": "FIXTURE What happened this week that you're still thinking about?",
+      "followups": ["FIXTURE Good or bad?", "FIXTURE Told anyone?"]
+    },
+    {
+      "id": "small-good",
+      "depth": "light",
+      "opener": "FIXTURE What's the smallest thing that's made you happy?"
+    },
+    {
+      "id": "changed-mind",
+      "depth": "deep",
+      "opener": "FIXTURE What have you changed your mind about?"
+    }
+  ]
+}

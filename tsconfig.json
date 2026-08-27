@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022"],
+    "outDir": "dist",
+    "rootDir": "src",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true
+  },
+  "include": ["src/**/*"],
+  // The BUILD config, so tests and their harness are excluded: they are not
+  // shipped, and a compiled copy of the e2e harness in dist/ would be a module
+  // reaching for fixtures the production image does not carry.
+  //
+  // They are still type-checked. `pnpm typecheck` uses tsconfig.typecheck.json,
+  // which is this config with nothing excluded.
+  "exclude": ["node_modules", "dist", "src/**/*.test.ts", "src/test/**"]
+}

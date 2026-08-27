@@ -1,0 +1,13 @@
+{
+  "title": "Solo",
+  "blurb": "One topic, so a spec that needs a known card has one.",
+  "emoji": "☝️",
+  "topics": [
+    {
+      "id": "only-one",
+      "depth": "light",
+      "opener": "FIXTURE The only topic in this pack.",
+      "followups": ["FIXTURE And its only follow-up."]
+    }
+  ]
+}
