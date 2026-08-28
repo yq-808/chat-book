@@ -8,12 +8,16 @@
  *
  * ## Why it is a feed and not a form
  *
- * There used to be a strip of scope controls up here: who you are with, which
- * pack, how deep. Every one of them was a decision to make BEFORE the app did
- * the thing it exists to do, and they were being made mid-sentence, one-handed.
- * What is left is the shape of a feed — swipe up for the next card, down for the
- * one before — plus a single two-way dimension, because "do I want this light or
- * do I want this real" is the only question anyone can answer in two seconds.
+ * There used to be a strip of scope controls up here — who you are with, which
+ * pack, how deep — and under the card, a bottom bar and a pair of Back/Next
+ * buttons. All of it is gone. The controls were decisions to make BEFORE the app
+ * did the thing it exists to do; the bar was four destinations on a screen with
+ * one job; the buttons were the gesture written out longhand.
+ *
+ * What is left is a card, a swipe, and a single two-way dimension, because "do I
+ * want this light or do I want this real" is the only question anyone can answer
+ * in two seconds. The rest of the app is one link at the foot of the page, which
+ * is where you go looking for it: after the conversation, not during it.
  *
  * ## The deck
  *
@@ -25,7 +29,6 @@
  */
 
 import { useCallback, useEffect, useRef, useState, type TouchEvent } from "react";
-import Nav from "../lib/Nav";
 import { PageHeader } from "../lib/PageHeader";
 import TopicCard from "../components/TopicCard";
 import { getPick, type PickQuery } from "../lib/api";
@@ -150,34 +153,46 @@ export default function Pick() {
   /**
    * The swipe.
    *
-   * Measured on touchend rather than tracked live, because nothing on screen
-   * follows the finger — the card changes or it does not, and a per-frame
-   * handler would only be there to compute the same delta more often.
+   * Decided during `touchmove` and fired the moment the threshold is crossed,
+   * rather than measured at `touchend`. Two reasons, and the first is why the
+   * first version of this did not work on a phone at all:
    *
-   * The scroll check is what stops a swipe firing when the gesture was the
-   * page scrolling instead: a long card on a small phone genuinely does scroll,
-   * and dragging it up must not also deal the next topic.
+   *  1. **iOS does not always send a `touchend`.** The moment Safari decides a
+   *     drag belongs to the page rather than the app it sends `touchcancel`
+   *     instead, and a handler that waits for `touchend` simply never runs.
+   *     `touch-action: pan-x` on the page (see `Pick.css`) is the other half of
+   *     that fix: it stops Safari claiming a vertical drag in the first place.
+   *  2. The card changing under the finger — rather than after it lifts — is
+   *     what makes the gesture feel like the app is being moved rather than
+   *     asked. That is the whole difference between this and a button.
+   *
+   * `fired` locks the rest of the gesture out, so one long drag is one card.
    */
-  const touch = useRef<{ x: number; y: number; scroll: number } | null>(null);
+  const touch = useRef<{ x: number; y: number; fired: boolean } | null>(null);
 
   function onTouchStart(event: TouchEvent) {
     const point = event.changedTouches[0];
-    touch.current = { x: point.clientX, y: point.clientY, scroll: window.scrollY };
+    touch.current = { x: point.clientX, y: point.clientY, fired: false };
   }
 
-  function onTouchEnd(event: TouchEvent) {
+  function onTouchMove(event: TouchEvent) {
     const start = touch.current;
-    touch.current = null;
-    if (!start || window.scrollY !== start.scroll) return;
+    if (!start || start.fired) return;
 
     const point = event.changedTouches[0];
     const dy = point.clientY - start.y;
     const dx = point.clientX - start.x;
-    // Comfortably vertical, or it was a sideways drag on the tone strip.
+    // Comfortably vertical, or it was a sideways drag across the tone strip.
     if (Math.abs(dy) < SWIPE_PX || Math.abs(dy) < Math.abs(dx) * 1.5) return;
 
+    start.fired = true;
     if (dy < 0) forward();
     else back();
+  }
+
+  /** `touchcancel` matters as much as `touchend` here — see above. */
+  function onTouchEnd() {
+    touch.current = null;
   }
 
   /** Change the tone, and start the deck again under it. */
@@ -207,31 +222,30 @@ export default function Pick() {
   }
 
   return (
-    <div className="wrap pick">
+    // The gesture surface is the whole page, not the card. A thumb swipes where
+    // the thumb already is — near the bottom, over empty paper — and a swipe
+    // that only counts inside the card's own box is a swipe that misses.
+    <div
+      className="wrap pick"
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onTouchEnd={onTouchEnd}
+      onTouchCancel={onTouchEnd}
+    >
       <PageHeader sub="something to talk about" />
-      <Nav page="pick" />
 
-      <div className="strip" role="group" aria-label="What kind of topic">
-        {TONE_BUTTONS.map((option) => (
-          <button
-            key={option.id}
-            type="button"
-            className={`chip tone${tone === option.id ? " on" : ""}`}
-            aria-pressed={tone === option.id}
-            onClick={() => chooseTone(option.id)}
-          >
-            {option.label}
-          </button>
-        ))}
-      </div>
+      {/*
+        No bottom bar on this page, and no Back/Next either.
+        The bar is four destinations for a screen that has one job, and the two
+        buttons were the gesture written out longhand — both were chrome around
+        a card that is meant to be the whole of it. The notebook, the people and
+        the stars are one link away at the foot of the page, which is where you
+        go looking for them: after the conversation, not during it.
+      */}
 
       {error ? <div className="err">{error}</div> : null}
 
-      <div
-        className={`pick-card${waiting ? " waiting" : ""}`}
-        onTouchStart={onTouchStart}
-        onTouchEnd={onTouchEnd}
-      >
+      <div className={`pick-card${waiting ? " waiting" : ""}`}>
         {view?.card ? (
           <TopicCard
             card={view.card}
@@ -267,23 +281,32 @@ export default function Pick() {
         ) : null}
       </div>
 
+      {/* Both are rendered and CSS shows one, because which is TRUE depends on
+          the pointer rather than on anything the server knows. Saying "swipe" to
+          a laptop is an instruction that does not work, and with no buttons left
+          on the page there is nothing else to discover it from. */}
       {view?.card && !moved ? (
         <div className="swipe-hint" aria-hidden="true">
-          swipe up for the next one
+          <span className="by-touch">swipe up for the next one · down to go back</span>
+          <span className="by-pointer">↓ or space for the next one · ↑ to go back</span>
         </div>
       ) : null}
 
-      {/* Back and Next, and nothing else. Both are at the bottom because the top
-          of a 6" phone is not reachable with the hand holding it, and Next is
-          the wide one because it is the button pressed ninety percent of the
-          time — a thumb finds a wide target without being aimed. */}
-      <div className="pick-actions">
-        <button type="button" className="back-btn" disabled={deck.at <= 0} onClick={back}>
-          Back
-        </button>
-        <button type="button" className="primary next" disabled={waiting} onClick={forward}>
-          Next
-        </button>
+      {/* The tone strip sits at the BOTTOM, because it is now the only thing on
+          the page you tap, and the top of a 6" phone is not reachable with the
+          hand holding it. */}
+      <div className="strip tones" role="group" aria-label="What kind of topic">
+        {TONE_BUTTONS.map((option) => (
+          <button
+            key={option.id}
+            type="button"
+            className={`chip tone${tone === option.id ? " on" : ""}`}
+            aria-pressed={tone === option.id}
+            onClick={() => chooseTone(option.id)}
+          >
+            {option.label}
+          </button>
+        ))}
       </div>
 
       {view ? (

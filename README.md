@@ -8,8 +8,6 @@ sentence you can read out, with two follow-ups underneath for when the first
 answer runs dry. Swipe up for the next one, down for the one before.
 
 ```
-   ( Fun )  ( Real )
-
 🛟 RESCUE                            USED IT   ☆
 
 What's one thing that happened this week
@@ -18,14 +16,21 @@ that you're still thinking about?
 → Good thinking-about or bad thinking-about?
 → Have you told anyone else yet?
 
-        [ Back ] [        Next        ]
+
+   swipe up for the next one · down to go back
+
+            ( Fun )    ( Real )
 ```
 
-Two buttons to move and two buttons to choose, and that is the whole screen. Fun
-draws the light ones and Real draws the rest, so between them they are the whole
-notebook. Everything else — who you're with, which pack — is a decision made
-before the app has done anything, by someone who is mid-sentence and holding the
-phone in one hand, and it is not on this page.
+A card and two buttons, and that is the whole screen. No tabs, no Back and Next,
+no menu — you swipe, the way you already swipe everything else. Fun draws the
+light ones and Real draws the rest, so between them they are still the whole
+notebook. Everything else — who you're with, which pack — was a decision to make
+before the app had done anything, by someone mid-sentence holding the phone in
+one hand, and it is not on this page. The notebook, the people and the stars are
+one link away at the foot of it.
+
+On a laptop the arrow keys do what the swipe does.
 
 ## What's in it
 
@@ -280,5 +285,11 @@ pnpm check       # client
 The e2e suite's **default project is a phone**, not a desktop — this app is used
 one-handed at arm's length, so that is the case that has to work and the laptop
 is the afterthought. `phone.spec.ts` asserts the two things nothing else catches:
-that no page can be dragged sideways off its own edge, and that "Next" stays in
-the thumb's arc.
+that no page can be dragged sideways off its own edge, that the picker fits the
+screen without scrolling — it gives every vertical drag to the swipe, so anything
+you would have to scroll to is unreachable — and that what you tap stays in the
+thumb's arc.
+
+It cannot test the swipe itself: Playwright has no gesture for it, and with the
+buttons gone the specs drive the deck with the arrow keys instead. That one part
+is checked in a browser.

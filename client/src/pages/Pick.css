@@ -2,29 +2,59 @@
  * card in the middle, Back and Next under your thumb. */
 
 /*
+ * The picker's own body: no bottom bar, so none of the room the other pages keep
+ * clear for one. `client/index.html` sets the class, so this is right on the
+ * first paint rather than one frame after it.
+ */
+body.deck {
+  padding-bottom: calc(var(--s5) + env(safe-area-inset-bottom));
+}
+
+/*
+ * THE LINE THAT MAKES THE SWIPE WORK.
+ *
+ * Without it, iOS treats a vertical drag as a page scroll: it takes the gesture,
+ * sends `touchcancel` instead of the moves and the end, and the handler in
+ * `Pick.tsx` never sees a thing. Every other part of the gesture can be correct
+ * and the page will still feel dead under the thumb — which is exactly how the
+ * first version of this shipped.
+ *
+ * `pan-x` rather than `none` so a horizontal drag still belongs to the browser
+ * (the tone strip scrolls sideways if it ever needs to), while everything
+ * vertical belongs to the app.
+ *
+ * The cost is real and worth stating: nothing on this page can be scrolled by
+ * touch. That is affordable only because the page is built never to need it —
+ * see the fill rule below, and keep any new element here inside the viewport.
+ */
+.wrap.pick {
+  touch-action: pan-x;
+}
+
+/*
  * The page fills the phone, and that is a correctness rule rather than a taste
  * one.
  *
- * Laid out normally, the buttons sit wherever the sentence happened to end — so
- * a two-line opener puts Next in the middle of the screen and a six-line one
+ * Laid out normally, the tone strip sits wherever the sentence happened to end —
+ * so a two-line opener puts it in the middle of the screen and a six-line one
  * puts it in the thumb's arc, and the app's central layout claim holds or fails
- * depending on which card came up. Filling the viewport pins the row to the
+ * depending on which card came up. Filling the viewport pins the strip to the
  * bottom for every card, and lets the one card float in the space above it.
  *
- * Phone only. On a laptop the bottom bar is unpinned and in flow, there is no
- * thumb to be near, and a stretched column would just be a lot of paper.
+ * It is also what keeps the page from scrolling at all, which `touch-action`
+ * above makes a requirement rather than a preference.
+ *
+ * Phone only. On a laptop there is no thumb to be near, and a stretched column
+ * would just be a lot of paper.
  */
 @media (max-width: 719px) {
   .wrap.pick {
     display: flex;
     flex-direction: column;
     min-height: 80vh;
-    /* body's padding, subtracted back off: top, then the bar and the space kept
-       clear beneath it. `dvh` so the row does not hide under Safari's toolbar
-       when it expands. */
-    min-height: calc(
-      100dvh - var(--s5) - var(--bar) - var(--s6) - env(safe-area-inset-bottom)
-    );
+    /* body's padding, subtracted back off. `dvh` so the strip does not hide
+       under Safari's toolbar when it expands. */
+    min-height: calc(100dvh - var(--s5) * 2 - env(safe-area-inset-bottom));
   }
   .wrap.pick .pick-card {
     flex: 1;
@@ -34,25 +64,18 @@
   }
 }
 
-.pick-actions {
-  display: flex;
-  gap: var(--s2);
-  margin-top: var(--s4);
-}
-/* Next takes the width because it is the button pressed ninety percent of the
-   time, and a thumb finds a wide target without being aimed. Back is deliberately
-   the small one: it is the correction, not the action. */
-.pick-actions .next {
-  flex: 1;
-}
-.pick-actions .back-btn {
-  flex: none;
-  padding-inline: var(--s5);
+/* The tone strip, at the foot of the page. `margin-top: auto` is the desktop's
+   version of the fill rule above — it pushes the strip down whatever the card
+   did, without the column needing a height. */
+.strip.tones {
+  margin-top: auto;
+  padding-top: var(--s3);
+  justify-content: center;
+  gap: var(--s3);
 }
 
 /* The two tone buttons. Wider than a plain chip and set to the 44px tap target,
-   because unlike the scope chips they used to sit beside, these two ARE the
-   page's only control besides Back and Next. */
+   because these two are now the only thing on the page you tap at all. */
 .strip .chip.tone {
   min-height: 44px;
   padding: 0 var(--s5);
@@ -68,9 +91,16 @@
   color: var(--ink-faint);
   font-size: 12px;
 }
-/* The gesture is the primary way through the deck, and a gesture with nothing on
-   screen to suggest it is a gesture nobody finds. Rendered only until the first
-   move, so it is a hint rather than a permanent instruction. */
+/*
+ * How to move through the deck.
+ *
+ * With no buttons on the page this is the only thing that says how the app
+ * works, so it is not decoration — but it is rendered only until the first move,
+ * because an instruction that stays after it has been understood is chrome.
+ *
+ * A pointer has no swipe, so the two devices are told different true things
+ * rather than one of them being told nothing.
+ */
 .swipe-hint {
   margin-top: var(--s3);
   text-align: center;
@@ -78,12 +108,15 @@
   font-style: italic;
   color: var(--ink-faint);
 }
-/* A pointer has no swipe. Saying so on a laptop would be an instruction that
-   does not work — the arrow keys are the equivalent, and the buttons are right
-   there either way. */
+.swipe-hint .by-pointer {
+  display: none;
+}
 @media (hover: hover) and (pointer: fine) {
-  .swipe-hint {
+  .swipe-hint .by-touch {
     display: none;
+  }
+  .swipe-hint .by-pointer {
+    display: inline;
   }
 }
 

@@ -17,8 +17,25 @@ async function opener(page: Page): Promise<string> {
   return text;
 }
 
-const next = (page: Page) => page.getByRole("button", { name: "Next", exact: true }).click();
-const back = (page: Page) => page.getByRole("button", { name: "Back", exact: true }).click();
+/**
+ * Move through the deck.
+ *
+ * The keyboard, not a button: there are no Back/Next buttons any more, and
+ * Playwright cannot express a swipe. These press the same `forward`/`back` the
+ * gesture calls, so everything below this line — the deck, the marks, the tone —
+ * is tested exactly as a thumb drives it. What they do NOT cover is the gesture
+ * itself, which is the one part of this page a spec here cannot reach.
+ */
+const next = (page: Page) => page.keyboard.press("ArrowDown");
+const back = (page: Page) => page.keyboard.press("ArrowUp");
+
+/** The card is dealt on load; the deck's position is not on screen anywhere, so
+ *  "is there anything behind me" is asked by going back and seeing if it moved. */
+async function atFirstCard(page: Page): Promise<boolean> {
+  const before = await page.locator(".topic.big .opener").innerText();
+  await back(page);
+  return (await page.locator(".topic.big .opener").innerText()) === before;
+}
 
 test("opening the app deals a card, with no interaction at all", async ({ page }) => {
   // The single most important behaviour in the product. A landing screen, a
@@ -38,14 +55,14 @@ test("the follow-ups are on screen with the opener, not behind a tap", async ({ 
   await expect(page.locator(".topic.big .next li").first()).toBeVisible();
 });
 
-test("Next deals a different topic", async ({ page }) => {
+test("moving forward deals a different topic", async ({ page }) => {
   await page.goto("/");
   const first = await opener(page);
   await next(page);
   await expect(page.locator(".topic.big .opener")).not.toHaveText(first);
 });
 
-test("Back returns the card you just had, not another draw", async ({ page }) => {
+test("going back returns the card you just had, not another draw", async ({ page }) => {
   // The claim that makes this a feed rather than a re-roll button. Going back
   // must be the SAME card — a fresh draw that happened to differ would look
   // identical on any spec that only checked the text changed.
@@ -63,20 +80,26 @@ test("Back returns the card you just had, not another draw", async ({ page }) =>
   await expect(page.locator(".topic.big .opener")).toHaveText(second);
 });
 
-test("Back is dead on the first card, because there is nothing behind it", async ({ page }) => {
+test("going back from the first card stays on it rather than dealing", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator(".topic.big .opener")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Back", exact: true })).toBeDisabled();
+  expect(await atFirstCard(page)).toBe(true);
   await next(page);
-  await expect(page.getByRole("button", { name: "Back", exact: true })).toBeEnabled();
+  expect(await atFirstCard(page)).toBe(false);
 });
 
-test("the picker offers one dimension and nothing else", async ({ page }) => {
+test("the picker is a card, a swipe and one dimension — and nothing else", async ({ page }) => {
   await page.goto("/");
-  // Two tone buttons, Back, Next. Anything else here is a decision to make
-  // before the app does the thing it exists to do.
+  await expect(page.locator(".topic.big .opener")).toBeVisible();
+
+  // Two tone buttons, and the two marks on the card itself. No Back/Next, no
+  // bottom bar, no scope controls: every one of those was chrome around a card
+  // that is meant to be the whole of the screen.
   await expect(page.locator(".strip button")).toHaveCount(2);
-  await expect(page.locator(".pick-actions button")).toHaveCount(2);
+  await expect(page.locator(".pick-actions")).toHaveCount(0);
+  await expect(page.locator("nav.bar")).toHaveCount(0);
+  // The rest of the app is one link away, at the foot of the page.
+  await expect(page.locator(".pick-count a")).toHaveAttribute("href", "/notebook");
 });
 
 test("a tone narrows the pool, and the two tones cover the whole shelf", async ({ page }) => {

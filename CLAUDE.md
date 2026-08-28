@@ -26,16 +26,27 @@ wrong in use:
 
 - **`/` deals a card on load.** No landing screen, no menu, no "start" button.
   If you find yourself adding a step before the first topic appears, don't.
-- **The picker has ONE dimension and two navigation buttons.** Fun/Real, Back,
-  Next. Every control that was there before — who you're with, which pack, three
-  grades of depth — was a decision to be made BEFORE the app did the thing it
-  exists to do, mid-sentence, one-handed. `pick.spec.ts` pins the control counts
-  (2 in the strip, 2 in the action row) so a scope control cannot creep back.
-- **The primary action is at the BOTTOM.** The top of a 6" phone is not
-  reachable one-handed. `phone.spec.ts` asserts "Next" sits below the halfway
-  line and on screen; it is there to fail a refactor that moves it. The picker
-  fills the viewport (`.wrap.pick`, phone widths only) so that assertion holds
-  for every card rather than for the ones whose openers happen to be long.
+- **The picker is a card, a swipe, and two buttons.** Fun/Real, and that is the
+  whole screen. No scope controls, no Back/Next, no bottom bar — the controls
+  were decisions to make before the app did anything, the buttons were the
+  gesture written out longhand, and the bar was four destinations on a page with
+  one job. `pick.spec.ts` and `phone.spec.ts` pin all three absences, because
+  each one is the kind of thing that creeps back a control at a time.
+- **The swipe needs `touch-action: pan-x`, and this is not optional.** Without
+  it iOS claims a vertical drag as a page scroll, sends `touchcancel` instead of
+  the moves, and the handler never runs — the gesture is dead on a real phone
+  while working perfectly in every desktop browser you would test it in. The
+  handler fires on `touchmove` for the same reason. See the long notes in
+  `Pick.css` and `Pick.tsx` before touching either.
+- **Nothing on the picker may scroll.** That follows directly from the line
+  above: `pan-x` gives every vertical drag to the app, so content you would have
+  to scroll to is content a thumb cannot reach. The page fills the viewport
+  (`.wrap.pick`, phone widths only) and `phone.spec.ts` fails if it ever exceeds
+  it. Adding anything to this page means checking it still fits.
+- **What you tap is at the BOTTOM.** The top of a 6" phone is not reachable
+  one-handed. That is why the tone strip is at the foot of the page rather than
+  under the header; `phone.spec.ts` asserts it sits below the halfway line and
+  on screen.
 - **`opener` is a sentence you read aloud**, never a subject heading. "Travel"
   leaves the holder exactly where they started. Reject any topic that is a noun
   phrase.
@@ -83,6 +94,11 @@ Two consequences worth knowing before editing `Pick.tsx`:
 
 Changing the tone throws the deck away: the cards behind you were drawn under a
 question you are no longer asking.
+
+The e2e specs drive the deck with **the arrow keys**, not the gesture —
+Playwright cannot express a swipe, and there are no buttons left to click. So
+everything downstream of `forward`/`back` is covered and the gesture itself is
+not. It is the one part of this page that has to be checked in a browser.
 
 ### Tone is a coarsening of `depth`, not a rename of it
 
