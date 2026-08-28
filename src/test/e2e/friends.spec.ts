@@ -20,12 +20,11 @@ test("a person's page leads with what to keep off", async ({ page }) => {
   await expect(page.locator(".strip .chip")).toContainText("Rescue");
 });
 
-test("Pick for <name> opens the picker already scoped", async ({ page }) => {
-  await page.goto("/friend?id=sam");
-  await page.getByRole("button", { name: "Pick for Sam" }).click();
-  await expect(page).toHaveURL(/friend=sam/);
-  await expect(page.locator("header .sub")).toHaveText("with Sam");
-});
+// There is no "Pick for <name>" button any more, and so no spec for one. The
+// picker offers one dimension and no scope; this page is where a person's
+// topics and their avoid list are read, and `pnpm pick --friend sam` is where a
+// scoped draw still happens. `pick.spec.ts` pins the picker's control count so
+// a scope control cannot quietly reappear there.
 
 test("someone who is not in the notebook says so", async ({ page }) => {
   await page.goto("/friend?id=nobody");

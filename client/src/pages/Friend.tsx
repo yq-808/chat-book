@@ -61,13 +61,10 @@ export default function Friend() {
             <div className="blurb">
               Last asked something: {view.lastUsed ? ago(view.lastUsed) : "never"}
             </div>
-            <div className="actions">
-              <a href={`/?friend=${encodeURIComponent(view.id)}`}>
-                <button type="button" className="primary">
-                  Pick for {view.name}
-                </button>
-              </a>
-            </div>
+            {/* No "pick for this person" button: the picker has one dimension
+                and no scope, so this page is where their topics and their avoid
+                list are read. `pnpm pick --friend <id>` still scopes a draw —
+                the protocol is intact, it just has no button on the phone. */}
           </div>
 
           {view.avoid.length > 0 ? (

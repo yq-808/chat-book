@@ -1,236 +1,259 @@
 /**
- * The front door: one topic, and a button that deals another.
+ * The front door: one topic, and a thumb.
  *
  * The design rule this page is written to — you are in a conversation that has
  * gone quiet, and every extra second spent on the phone is a second of the
  * silence you are trying to end. So: no landing screen, no menu, no "start"
- * button. Opening the page deals a card, and the only thing that must be within
- * reach is the one that deals the next.
+ * button. Opening the page deals a card.
+ *
+ * ## Why it is a feed and not a form
+ *
+ * There used to be a strip of scope controls up here: who you are with, which
+ * pack, how deep. Every one of them was a decision to make BEFORE the app did
+ * the thing it exists to do, and they were being made mid-sentence, one-handed.
+ * What is left is the shape of a feed — swipe up for the next card, down for the
+ * one before — plus a single two-way dimension, because "do I want this light or
+ * do I want this real" is the only question anyone can answer in two seconds.
+ *
+ * ## The deck
+ *
+ * Cards already dealt are KEPT, so Back is instant and needs no request. That is
+ * what makes the gesture feel like a feed rather than a re-roll: swiping down
+ * has to return the card you just had, not another draw that happens to be
+ * nearby. `at` is where in the deck you are looking; Next walks forward through
+ * what is already there and only fetches when it reaches the end.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type TouchEvent } from "react";
 import Nav from "../lib/Nav";
 import { PageHeader } from "../lib/PageHeader";
 import TopicCard from "../components/TopicCard";
-import { getFriends, getPick, setMark } from "../lib/api";
-import { queryParam } from "../lib/format";
-import type { Depth, FriendSummary, PickView } from "../lib/types";
+import { getPick, type PickQuery } from "../lib/api";
+import type { PickView, Tone, TopicCard as Card } from "../lib/types";
 import "./Pick.css";
 
 /** How many recent refs are held back from the next draw. Beyond this the
- *  server reshuffles anyway, and the URL stops being a sensible place to keep
- *  them. */
+ *  server reshuffles anyway. */
 const MEMORY = 40;
 
-const DEPTHS: { id: Depth; label: string }[] = [
-  { id: "light", label: "Easy" },
-  { id: "medium", label: "Real" },
-  { id: "deep", label: "Deep" },
+/** How far a thumb has to travel before a drag counts as a swipe. Below this it
+ *  is a tap that wandered, and turning those into card changes makes the page
+ *  feel like it is reacting to things you did not do. */
+const SWIPE_PX = 48;
+
+/**
+ * The one dimension.
+ *
+ * Two buttons, not three: a third grade is a decision, and the whole argument of
+ * this page is that there is no time to make one. `fun` and `real` between them
+ * cover every topic in the notebook, so neither side hides anything — see
+ * `TONES` in `src/modules/pick/pick.ts`, which is where the mapping onto the
+ * content's `depth` actually lives.
+ */
+const TONE_BUTTONS: { id: Tone; label: string }[] = [
+  { id: "fun", label: "Fun" },
+  { id: "real", label: "Real" },
 ];
 
+interface Deck {
+  /** Every view dealt this sitting, oldest first. */
+  cards: PickView[];
+  /** Which one is on screen. -1 before the first has landed. */
+  at: number;
+}
+
 export default function Pick() {
-  const [view, setView] = useState<PickView | null>(null);
-  const [friends, setFriends] = useState<FriendSummary[]>([]);
-  const [friend, setFriend] = useState<string | null>(() => queryParam("friend"));
-  // Set by the "Deal from this pack" button on an opened pack, never by a
-  // control here — the strip is already as long as a thumb wants to scroll, and
-  // narrowing to one pack is a decision you make while looking at that pack.
-  const [pack, setPack] = useState<string | null>(() => queryParam("pack"));
-  const [depth, setDepth] = useState<Depth | null>(null);
+  const [deck, setDeck] = useState<Deck>({ cards: [], at: -1 });
+  const [tone, setTone] = useState<Tone | null>(null);
   const [waiting, setWaiting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [used, setUsed] = useState(false);
+  // The swipe hint retires itself the first time you move through the deck by
+  // any means. A permanent instruction is chrome; one that leaves once it has
+  // been understood is a hint.
+  const [moved, setMoved] = useState(false);
 
   // The sitting's memory, in a ref rather than state: it is read when a draw is
   // requested and never rendered, so putting it in state would re-render the
   // page for a value nothing on screen depends on.
   const seen = useRef<string[]>([]);
 
-  const deal = useCallback(
-    async (
-      scope: { friend: string | null; pack: string | null; depth: Depth | null },
-      fresh: boolean
-    ) => {
-      setWaiting(true);
-      setError(null);
-      setUsed(false);
-      if (fresh) seen.current = [];
-      try {
-        const next = await getPick({
-          friend: scope.friend ?? undefined,
-          pack: scope.pack ?? undefined,
-          depth: scope.depth ?? undefined,
-          exclude: seen.current,
-        });
-        if (next.card) {
-          seen.current = [next.card.ref, ...seen.current].slice(0, MEMORY);
-          // The server reshuffled because everything had been seen; forget the
-          // sitting so the client's list agrees with what the server will do
-          // next, rather than immediately asking it to reshuffle again.
-          if (next.wrapped) seen.current = [next.card.ref];
-        }
-        setView(next);
-      } catch (err) {
-        setError((err as Error).message);
-      } finally {
-        setWaiting(false);
+  const view = deck.at >= 0 ? deck.cards[deck.at] : null;
+
+  /**
+   * Fetch one more card and put it at the end of the deck.
+   *
+   * `restart` throws the deck away, which is what changing the tone does: the
+   * cards behind you were drawn under a question you are no longer asking, and
+   * swiping back into them would quietly contradict the button you just pressed.
+   */
+  const deal = useCallback(async (query: PickQuery, restart: boolean) => {
+    setWaiting(true);
+    setError(null);
+    if (restart) seen.current = [];
+    try {
+      const next = await getPick({ ...query, exclude: seen.current });
+      if (next.card) {
+        seen.current = [next.card.ref, ...seen.current].slice(0, MEMORY);
+        // The server reshuffled because everything had been seen; forget the
+        // sitting so the client's list agrees with what the server will do next,
+        // rather than immediately asking it to reshuffle again.
+        if (next.wrapped) seen.current = [next.card.ref];
       }
-    },
-    []
-  );
-
-  // Deal on open. This is the whole point of the page, so it happens before any
-  // interaction — including before the friends list has loaded.
-  useEffect(() => {
-    void deal({ friend: queryParam("friend"), pack: queryParam("pack"), depth: null }, true);
-  }, [deal]);
-
-  useEffect(() => {
-    void getFriends()
-      .then((people) => setFriends(people.friends))
-      .catch(() => {
-        /* the picker works without the scope strip; don't let it take the page */
+      setDeck((current) => {
+        const base = restart ? [] : current.cards;
+        return { cards: [...base, next], at: base.length };
       });
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setWaiting(false);
+    }
   }, []);
 
-  // Space / → deals another, for the laptop case. Ignored while typing, though
-  // there is nothing to type into here — the guard is for when there is.
+  // Deal on open. This is the whole point of the page, so it happens before any
+  // interaction at all.
+  useEffect(() => {
+    void deal({}, true);
+  }, [deal]);
+
+  /** Forward: through the deck first, and only then to the server. */
+  const forward = useCallback(() => {
+    setMoved(true);
+    // Read from `deck` rather than from a functional update: dealing is a side
+    // effect, and a state updater that fires one would run it twice under
+    // StrictMode — two requests, two cards, one of them thrown away unseen.
+    if (deck.at < deck.cards.length - 1) setDeck({ ...deck, at: deck.at + 1 });
+    else void deal({ tone: tone ?? undefined }, false);
+  }, [deck, deal, tone]);
+
+  const back = useCallback(() => {
+    setMoved(true);
+    setDeck((current) => ({ ...current, at: Math.max(0, current.at - 1) }));
+  }, []);
+
+  // The laptop's version of the same two gestures.
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (event.target instanceof HTMLInputElement) return;
-      if (event.key === " " || event.key === "ArrowRight") {
+      if (event.key === " " || event.key === "ArrowDown" || event.key === "ArrowRight") {
         event.preventDefault();
-        void deal({ friend, pack, depth }, false);
+        forward();
+      } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+        event.preventDefault();
+        back();
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [deal, friend, pack, depth]);
+  }, [forward, back]);
 
-  /** Change scope, and put it in the URL so a reload — or a bookmark — keeps it. */
-  function scopeTo(next: {
-    friend?: string | null;
-    pack?: string | null;
-    depth?: Depth | null;
-  }) {
-    const nextFriend = next.friend === undefined ? friend : next.friend;
-    // Choosing a person clears a pack narrowing and vice versa: they are two
-    // answers to "where should this come from", and holding both would silently
-    // intersect them into a pool of almost nothing.
-    const nextPack =
-      next.pack !== undefined ? next.pack : next.friend !== undefined ? null : pack;
-    const nextDepth = next.depth === undefined ? depth : next.depth;
-    setFriend(nextFriend);
-    setPack(nextPack);
-    setDepth(nextDepth);
+  /**
+   * The swipe.
+   *
+   * Measured on touchend rather than tracked live, because nothing on screen
+   * follows the finger — the card changes or it does not, and a per-frame
+   * handler would only be there to compute the same delta more often.
+   *
+   * The scroll check is what stops a swipe firing when the gesture was the
+   * page scrolling instead: a long card on a small phone genuinely does scroll,
+   * and dragging it up must not also deal the next topic.
+   */
+  const touch = useRef<{ x: number; y: number; scroll: number } | null>(null);
 
-    const params = new URLSearchParams();
-    if (nextFriend) params.set("friend", nextFriend);
-    if (nextPack) params.set("pack", nextPack);
-    const qs = params.toString();
-    window.history.replaceState(null, "", qs ? `/?${qs}` : "/");
-
-    void deal({ friend: nextFriend, pack: nextPack, depth: nextDepth }, true);
+  function onTouchStart(event: TouchEvent) {
+    const point = event.changedTouches[0];
+    touch.current = { x: point.clientX, y: point.clientY, scroll: window.scrollY };
   }
 
-  /** Mark the card used, so the picker rests it for six weeks. */
-  async function markUsed() {
-    if (!view?.card) return;
-    const next = !used;
-    setUsed(next);
-    try {
-      await setMark(view.card.ref, { used: next });
-    } catch {
-      setUsed(!next);
-      setError("Couldn't save that.");
-    }
+  function onTouchEnd(event: TouchEvent) {
+    const start = touch.current;
+    touch.current = null;
+    if (!start || window.scrollY !== start.scroll) return;
+
+    const point = event.changedTouches[0];
+    const dy = point.clientY - start.y;
+    const dx = point.clientX - start.x;
+    // Comfortably vertical, or it was a sideways drag on the tone strip.
+    if (Math.abs(dy) < SWIPE_PX || Math.abs(dy) < Math.abs(dx) * 1.5) return;
+
+    if (dy < 0) forward();
+    else back();
   }
 
-  const scopeName = view?.scope.label ?? friends.find((f) => f.id === friend)?.name;
+  /** Change the tone, and start the deck again under it. */
+  function chooseTone(next: Tone) {
+    // Tapping the side you are already on clears it, which is how "either kind"
+    // is reachable from two buttons without a third that says nothing.
+    const chosen = tone === next ? null : next;
+    setTone(chosen);
+    void deal({ tone: chosen ?? undefined }, true);
+  }
+
+  /**
+   * Write a mark back into the deck entry that holds it.
+   *
+   * Without this, swiping back to a card you starred would show it unstarred:
+   * the deck holds the card as it was dealt, and the star lives on the card.
+   */
+  function patchCard(ref: string, change: Partial<Card>) {
+    setDeck((current) => ({
+      ...current,
+      cards: current.cards.map((entry) =>
+        entry.card && entry.card.ref === ref
+          ? { ...entry, card: { ...entry.card, ...change } }
+          : entry
+      ),
+    }));
+  }
 
   return (
-    <div className="wrap">
-      <PageHeader sub={scopeName ? `with ${scopeName}` : "something to talk about"} />
+    <div className="wrap pick">
+      <PageHeader sub="something to talk about" />
       <Nav page="pick" />
 
-      <div className="strip" role="group" aria-label="Who you're with">
-        {/* Only present when arrived at from a pack. Tapping it clears the
-            narrowing, which is the only thing you would want to do with it. */}
-        {pack ? (
-          <button
-            type="button"
-            className="chip on"
-            title="Stop drawing from just this pack"
-            onClick={() => scopeTo({ pack: null })}
-          >
-            {pack} ✕
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className={`chip${friend === null && pack === null ? " on" : ""}`}
-          onClick={() => scopeTo({ friend: null, pack: null })}
-        >
-          Anyone
-        </button>
-        {friends.map((person) => (
-          <button
-            key={person.id}
-            type="button"
-            className={`chip${friend === person.id ? " on" : ""}`}
-            onClick={() => scopeTo({ friend: person.id })}
-          >
-            <span aria-hidden="true">{person.emoji ?? "·"}</span>
-            {person.name}
-          </button>
-        ))}
-
-        <span className="divider" aria-hidden="true" />
-
-        {DEPTHS.map((option) => (
+      <div className="strip" role="group" aria-label="What kind of topic">
+        {TONE_BUTTONS.map((option) => (
           <button
             key={option.id}
             type="button"
-            className={`chip${depth === option.id ? " on" : ""}`}
-            // Tapping the active depth clears it — otherwise "any depth" would
-            // need a fourth chip saying nothing, and the strip is already long.
-            onClick={() => scopeTo({ depth: depth === option.id ? null : option.id })}
+            className={`chip tone${tone === option.id ? " on" : ""}`}
+            aria-pressed={tone === option.id}
+            onClick={() => chooseTone(option.id)}
           >
             {option.label}
           </button>
         ))}
       </div>
 
-      {/*
-        The friend's `avoid` list, above the card rather than below it. It is the
-        one thing here you need BEFORE you say anything, and a caution you scroll
-        to is a caution you read afterwards.
-      */}
-      {view && view.avoid.length > 0 ? (
-        <div className="note">
-          <b>Steer clear</b>
-          {view.avoid.join(" · ")}
-        </div>
-      ) : null}
-
       {error ? <div className="err">{error}</div> : null}
 
-      <div className={`pick-card${waiting ? " waiting" : ""}`}>
+      <div
+        className={`pick-card${waiting ? " waiting" : ""}`}
+        onTouchStart={onTouchStart}
+        onTouchEnd={onTouchEnd}
+      >
         {view?.card ? (
-          <TopicCard card={view.card} big key={view.card.ref} />
+          <TopicCard
+            card={view.card}
+            big
+            showUsed
+            key={view.card.ref}
+            onStar={(ref, starred) => patchCard(ref, { starred })}
+            onUsed={(ref, used) =>
+              patchCard(ref, {
+                usedAt: used ? new Date().toISOString().slice(0, 10) : undefined,
+              })
+            }
+          />
         ) : view && !waiting ? (
           <div className="empty">
             Nothing to deal here.
             <br />
-            {friend || pack || depth ? (
+            {tone ? (
               <>
                 Try{" "}
-                <button
-                  type="button"
-                  className="ghost"
-                  onClick={() => scopeTo({ friend: null, pack: null, depth: null })}
-                >
-                  anyone, any depth
+                <button type="button" className="ghost" onClick={() => chooseTone(tone)}>
+                  either kind
                 </button>
                 .
               </>
@@ -244,28 +267,30 @@ export default function Pick() {
         ) : null}
       </div>
 
+      {view?.card && !moved ? (
+        <div className="swipe-hint" aria-hidden="true">
+          swipe up for the next one
+        </div>
+      ) : null}
+
+      {/* Back and Next, and nothing else. Both are at the bottom because the top
+          of a 6" phone is not reachable with the hand holding it, and Next is
+          the wide one because it is the button pressed ninety percent of the
+          time — a thumb finds a wide target without being aimed. */}
       <div className="pick-actions">
-        <button
-          type="button"
-          className="primary another"
-          disabled={waiting}
-          onClick={() => void deal({ friend, pack, depth }, false)}
-        >
-          Another
+        <button type="button" className="back-btn" disabled={deck.at <= 0} onClick={back}>
+          Back
         </button>
-        <button
-          type="button"
-          className={`used${used ? " on" : ""}`}
-          disabled={!view?.card}
-          title="Mark it used, so it won't come back for six weeks"
-          onClick={() => void markUsed()}
-        >
-          {used ? "✓ Used" : "Used it"}
+        <button type="button" className="primary next" disabled={waiting} onClick={forward}>
+          Next
         </button>
       </div>
 
       {view ? (
         <div className="pick-count">
+          {/* Kept, and it earns its line more than it used to: a tone silently
+              halves the pool, and this is the only thing on screen that says
+              whether you are looking at the whole notebook or a slice of it. */}
           <span>
             {view.pool} to choose from
             {view.resting > 0 ? ` · ${view.resting} resting` : ""}

@@ -24,4 +24,5 @@ export type {
 export type { ShelfView, PackView } from "../../../src/modules/notebook/types";
 export type { PeopleView, FriendView } from "../../../src/modules/friends/types";
 export type { PickView } from "../../../src/modules/pick/types";
+export type { Tone } from "../../../src/modules/pick/pick";
 export type { SavedView } from "../../../src/modules/marks/types";

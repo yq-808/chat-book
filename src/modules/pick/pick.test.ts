@@ -150,6 +150,43 @@ test("depth filters the pool", async () => {
   assert.equal(view.card?.ref, "pack:one/deep");
 });
 
+test("tone groups depths, and the two tones between them are the whole shelf", async () => {
+  // The page offers two buttons over three grades, so the property that matters
+  // is not which cards `fun` returns but that nothing falls between them: a
+  // topic reachable under neither tone is a topic the phone can never deal.
+  const cards = [
+    card("pack:one/light", { topic: { id: "light", opener: "l", depth: "light" } }),
+    card("pack:one/medium", { topic: { id: "medium", opener: "m", depth: "medium" } }),
+    card("pack:one/deep", { topic: { id: "deep", opener: "d", depth: "deep" } }),
+  ];
+  const module = fake("a", { cards });
+
+  const fun = await draw([module], {}, { seed: 1, now: NOW, tone: "fun" });
+  const real = await draw([module], {}, { seed: 1, now: NOW, tone: "real" });
+
+  assert.equal(fun.pool, 1);
+  assert.equal(fun.card?.ref, "pack:one/light");
+  assert.equal(real.pool, 2);
+  assert.equal(fun.pool + real.pool, cards.length);
+});
+
+test("an exact depth beats a tone, so the CLI's finer grade still works", async () => {
+  const view = await draw(
+    [
+      fake("a", {
+        cards: [
+          card("pack:one/medium", { topic: { id: "medium", opener: "m", depth: "medium" } }),
+          card("pack:one/deep", { topic: { id: "deep", opener: "d", depth: "deep" } }),
+        ],
+      }),
+    ],
+    {},
+    { seed: 1, now: NOW, tone: "real", depth: "deep" }
+  );
+  assert.equal(view.pool, 1);
+  assert.equal(view.card?.ref, "pack:one/deep");
+});
+
 test("an empty notebook deals null rather than throwing", async () => {
   const view = await draw([fake("a", { cards: [] })], {}, { seed: 1, now: NOW });
   assert.equal(view.card, null);

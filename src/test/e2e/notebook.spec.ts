@@ -19,11 +19,9 @@ test("opening a pack lists its topics without repeating the source", async ({ pa
   await expect(page.locator(".topic .from .emoji")).toHaveCount(0);
 });
 
-test("a pack deals into the picker", async ({ page }) => {
-  await page.goto("/pack?id=opinions");
-  await page.getByRole("button", { name: "Deal from this pack" }).click();
-  await expect(page.locator(".pick-count")).toContainText("2 to choose from");
-});
+// No "deal from this pack" spec: the button is gone with the picker's scope
+// controls. A narrowing the picker cannot show is a pool that shrank for no
+// visible reason, with nothing on screen to undo it.
 
 test("a pack that does not exist says so", async ({ page }) => {
   await page.goto("/pack?id=missing");

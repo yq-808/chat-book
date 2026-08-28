@@ -19,16 +19,37 @@ interface Props {
   big?: boolean;
   /** Hide the source line — redundant inside a pack, where every card shares it. */
   hideSource?: boolean;
+  /**
+   * Offer the "used it" toggle on the card itself.
+   *
+   * On the picker rather than everywhere, and on the CARD rather than in the row
+   * of buttons under it: that row is Back and Next and nothing else, because the
+   * moment a third button joins two navigation buttons a thumb has to aim.
+   */
+  showUsed?: boolean;
   /** Told when a star lands, so a page holding a list can update its own copy
    *  without re-fetching the whole thing. */
   onStar?: (ref: string, starred: boolean) => void;
+  /** The same, for the used mark. */
+  onUsed?: (ref: string, used: boolean) => void;
 }
 
-export default function TopicCard({ card, big, hideSource, onStar }: Props) {
+export default function TopicCard({
+  card,
+  big,
+  hideSource,
+  showUsed,
+  onStar,
+  onUsed,
+}: Props) {
   // Optimistic, because a star is a 200ms round trip and a control that waits
   // for one feels broken. `saving` blocks a double-tap from racing itself; a
   // failure puts the star back where it was and says so.
   const [starred, setStarred] = useState(card.starred);
+  // Seeded from the stored date rather than from "did you tap it just now": a
+  // topic with a used date IS marked used, and showing it unmarked would invite
+  // a tap that writes today over the date the picker is actually resting on.
+  const [used, setUsed] = useState(Boolean(card.usedAt));
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -42,6 +63,22 @@ export default function TopicCard({ card, big, hideSource, onStar }: Props) {
       onStar?.(card.ref, next);
     } catch {
       setStarred(!next);
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function toggleUsed() {
+    const next = !used;
+    setUsed(next);
+    setSaving(true);
+    setFailed(false);
+    try {
+      await setMark(card.ref, { used: next });
+      onUsed?.(card.ref, next);
+    } catch {
+      setUsed(!next);
       setFailed(true);
     } finally {
       setSaving(false);
@@ -74,6 +111,19 @@ export default function TopicCard({ card, big, hideSource, onStar }: Props) {
                 the same question twice and looking like you weren't listening
                 the first time. */}
           {card.usedAt ? <span className="faint">asked {ago(card.usedAt)}</span> : null}
+          {showUsed ? (
+            <button
+              type="button"
+              className={`used-btn${used ? " on" : ""}`}
+              disabled={saving}
+              aria-pressed={used}
+              aria-label={used ? "Not asked after all" : "Used it"}
+              title="Mark it used, so it won't come back for six weeks"
+              onClick={toggleUsed}
+            >
+              {used ? "✓ Used" : "Used it"}
+            </button>
+          ) : null}
           <button
             type="button"
             className={`star-btn${starred ? " on" : ""}`}

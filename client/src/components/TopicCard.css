@@ -155,6 +155,35 @@
   background: var(--paper-2);
 }
 
+/*
+ * "Used it", beside the star in the card's own top row.
+ *
+ * It sits here rather than in the row of buttons below the card, and that is the
+ * deliberate half: that row is Back and Next and nothing else, because a third
+ * button between two navigation buttons is one a thumb has to aim at.
+ *
+ * A KNOWN exception to the 44px rule, and the only one besides the star it sits
+ * next to. Both are reversible marks — a miss writes something a second tap
+ * undoes — where the rule is protecting actions whose cost is attention you do
+ * not have. The controls that move you through the deck are still 44, and
+ * `phone.spec.ts` holds them there.
+ */
+.used-btn {
+  min-height: 0;
+  padding: 6px 10px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  border-radius: 999px;
+  box-shadow: none;
+}
+.used-btn.on {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: var(--accent-soft);
+}
+
 /* The star. A button rather than a decoration, so it is 44px in every direction
    even though the glyph is 17. */
 .star-btn {

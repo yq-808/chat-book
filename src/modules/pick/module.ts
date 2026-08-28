@@ -10,7 +10,7 @@
 import { sendJson } from "../../core/http.js";
 import type { ModuleDef } from "../../core/modules.js";
 import type { Depth } from "../../types.js";
-import { draw } from "./pick.js";
+import { asTone, draw } from "./pick.js";
 import { printPick } from "./print.js";
 
 /** How many "seen this sitting" refs the route will honour. Beyond this the URL
@@ -51,6 +51,7 @@ export const pickModule: ModuleDef = {
               .filter(Boolean)
               .slice(0, MAX_EXCLUDE),
             depth: asDepth(params.get("depth")),
+            tone: asTone(params.get("tone")),
             seed: Number.isFinite(seed) && params.has("seed") ? seed : undefined,
           }
         );
@@ -66,7 +67,8 @@ export const pickModule: ModuleDef = {
   commands: [
     {
       name: "pick",
-      summary: "deal one topic (--friend <id>, --pack <id>, --depth light|medium|deep)",
+      summary:
+        "deal one topic (--friend <id>, --pack <id>, --tone fun|real, --depth light|medium|deep)",
       async run({ args }) {
         // The CLI builds its own module list rather than receiving one: commands
         // run outside the server, where there is no route context to carry it.
@@ -79,7 +81,10 @@ export const pickModule: ModuleDef = {
             friend: typeof args.friend === "string" ? args.friend : undefined,
             pack: typeof args.pack === "string" ? args.pack : undefined,
           },
-          { depth: asDepth(typeof args.depth === "string" ? args.depth : null) }
+          {
+            depth: asDepth(typeof args.depth === "string" ? args.depth : null),
+            tone: asTone(typeof args.tone === "string" ? args.tone : null),
+          }
         );
 
         if (args.json) console.log(JSON.stringify(view, null, 2));

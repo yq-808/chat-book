@@ -5,10 +5,12 @@ moment a conversation goes quiet and neither of you can think of anything.
 
 Open it and it has already dealt you a card: not a subject like "travel", but a
 sentence you can read out, with two follow-ups underneath for when the first
-answer runs dry.
+answer runs dry. Swipe up for the next one, down for the one before.
 
 ```
-🛟 RESCUE                                            ☆
+   ( Fun )  ( Real )
+
+🛟 RESCUE                            USED IT   ☆
 
 What's one thing that happened this week
 that you're still thinking about?
@@ -16,8 +18,14 @@ that you're still thinking about?
 → Good thinking-about or bad thinking-about?
 → Have you told anyone else yet?
 
-        [        Another        ]  [ Used it ]
+        [ Back ] [        Next        ]
 ```
+
+Two buttons to move and two buttons to choose, and that is the whole screen. Fun
+draws the light ones and Real draws the rest, so between them they are the whole
+notebook. Everything else — who you're with, which pack — is a decision made
+before the app has done anything, by someone who is mid-sentence and holding the
+phone in one hand, and it is not on this page.
 
 ## What's in it
 
@@ -28,9 +36,10 @@ Eight of them, seventy-odd topics, seeded by `pnpm seed`.
 **Friends** are the other half, and the reason this is a notebook rather than a
 deck of cards. Each person gets their own list — *how's the new place settling
 in?*, *how's your sister doing after last year?* — plus the packs that suit
-them, plus an `avoid` list of what to stay off. Scope the picker to someone and
-it draws from their topics and their packs only, with the avoid list pinned
-above the card where you'll actually read it.
+them, plus an `avoid` list of what to stay off. Open someone's page to read
+theirs, with the avoid list above their topics; `pnpm pick --friend sam` deals
+one scoped to them. The picker on the phone does not scope to a person — it has
+one dimension and no menus, which is the trade this version makes.
 
 **Marks** are what you've starred and what you've already asked. Starred topics
 come up three times as often; used ones go to sleep for six weeks, so you don't
@@ -53,7 +62,8 @@ There's a CLI too, which is the fastest way to see it working:
 ```bash
 pnpm pick                      # deal one
 pnpm pick -- --friend sam      # deal one for Sam
-pnpm pick -- --depth deep      # only the heavy ones
+pnpm pick -- --tone fun        # the light ones, as the phone's Fun button does
+pnpm pick -- --depth deep      # only the heavy ones — the finer grade, laptop-only
 pnpm packs                     # what's on the shelf
 pnpm friends                   # who's in it, and when you last asked them anything
 ```
@@ -109,8 +119,9 @@ Notes on the shape:
   translating into words while someone is looking at you, it has failed.
 - **`id` comes from the filename**, not the body — the file's location is what
   every link and every star is keyed on.
-- **`depth`** is `light` / `medium` / `deep`, and drives the Easy/Real/Deep
-  filter. Unstated means `medium`.
+- **`depth`** is `light` / `medium` / `deep`. Unstated means `medium`. The phone
+  offers two buttons over the three: Fun draws `light`, Real draws `medium` and
+  `deep`, so nothing falls between them. `--depth` still takes the exact grade.
 - **An empty `packs` list means "no preference"** and draws from the whole
   shelf, not "endorses nothing".
 - `pnpm seed` writes the two sample people, `sam` and `alex`. Replace them.
@@ -269,5 +280,5 @@ pnpm check       # client
 The e2e suite's **default project is a phone**, not a desktop — this app is used
 one-handed at arm's length, so that is the case that has to work and the laptop
 is the afterthought. `phone.spec.ts` asserts the two things nothing else catches:
-that no page can be dragged sideways off its own edge, and that "Another" stays
-in the thumb's arc.
+that no page can be dragged sideways off its own edge, and that "Next" stays in
+the thumb's arc.

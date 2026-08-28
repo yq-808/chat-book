@@ -11,7 +11,7 @@
  *     dragged a few pixels off its own left edge. Nobody files that bug; they
  *     just find the app slightly cheap-feeling.
  *  2. **The primary action out of the thumb's reach.** The whole layout argument
- *     of this app is that "Another" is near the bottom of the screen. A refactor
+ *     of this app is that "Next" is near the bottom of the screen. A refactor
  *     that moves it above the fold breaks the product without breaking a test —
  *     unless this one exists.
  */
@@ -60,12 +60,16 @@ test("the bottom bar is reachable on every page", async ({ page }) => {
   await expect(bar.locator("a.active")).toHaveText(/Notebook/);
 });
 
-test("every tappable control clears the 44px minimum", async ({ page }) => {
+test("every control that moves you through the deck clears the 44px minimum", async ({
+  page,
+}) => {
   await page.goto("/");
   // A miss costs more attention than the whole interaction was worth, because
-  // you are looking at a person rather than at the screen.
-  for (const name of ["Another", "Used it"]) {
-    const box = await page.getByRole("button", { name }).boundingBox();
+  // you are looking at a person rather than at the screen. The two marks on the
+  // card (the star, "Used it") are the known exceptions and are excluded on
+  // purpose — see the note above `.used-btn` in `TopicCard.css`.
+  for (const name of ["Next", "Back", "Fun", "Real"]) {
+    const box = await page.getByRole("button", { name, exact: true }).boundingBox();
     expect(box!.height).toBeGreaterThanOrEqual(44);
   }
 });
@@ -74,7 +78,7 @@ test("the primary action sits in the thumb's arc, not at the top", async ({ page
   test.skip(!isMobile, "a mouse has no thumb; this is a phone-layout claim");
 
   await page.goto("/");
-  const box = await page.getByRole("button", { name: "Another" }).boundingBox();
+  const box = await page.getByRole("button", { name: "Next", exact: true }).boundingBox();
   const height = await page.evaluate(() => window.innerHeight);
   // Below the halfway line, and on screen without scrolling. Both halves matter:
   // "below the middle" alone would pass for a button pushed off the bottom.

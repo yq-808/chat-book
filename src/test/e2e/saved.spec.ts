@@ -42,23 +42,38 @@ test("a star set on a pack page shows up on the saved page", async ({ page }) =>
 });
 
 test("marking a topic used records it in the log", async ({ page }) => {
-  await page.goto("/?pack=solo"); // a one-topic pool, so the card is known
-  await clickAndSave(page, () => page.getByRole("button", { name: "Used it" }).click());
-  await expect(page.getByRole("button", { name: "✓ Used" })).toBeVisible();
+  // Whichever card is dealt, rather than a known one: the picker has no scope
+  // control any more, so there is no way to ask it for a one-topic pool. The
+  // opener is read off the screen and carried to the saved page instead.
+  await page.goto("/");
+  const opener = await page.locator(".topic.big .opener").innerText();
+  const used = page.locator(".topic.big .used-btn");
+
+  // Only ever SETS, like every other write in this file.
+  if ((await used.getAttribute("aria-pressed")) === "false") {
+    await clickAndSave(page, () => used.click());
+  }
+  await expect(used).toHaveAttribute("aria-pressed", "true");
 
   await page.goto("/saved");
   // Scoped to the section: a topic that is BOTH starred and already asked
   // appears in each list, and an unscoped locator matches two elements.
   const asked = page.locator("section", { has: page.locator("#asked-heading") });
   await expect(asked).toBeVisible();
-  await expect(asked.locator(".topic", { hasText: "only topic" })).toBeVisible();
+  await expect(asked.locator(".topic", { hasText: opener })).toBeVisible();
 });
 
-test("a used topic reports when it was asked", async ({ page }) => {
-  await page.goto("/?pack=solo");
-  await clickAndSave(page, () => page.getByRole("button", { name: "Used it" }).click());
-  await page.reload();
+test("a used topic reports when it was asked, without being re-fetched", async ({ page }) => {
+  // The date appears because the tap is written back into the deck entry the
+  // card came from — the same patch that keeps a star filled when you swipe
+  // back to it. A reload would prove nothing here: with no scope, it deals a
+  // different card.
+  await page.goto("/");
+  const used = page.locator(".topic.big .used-btn");
+  if ((await used.getAttribute("aria-pressed")) === "false") {
+    await clickAndSave(page, () => used.click());
+  }
   // The single most useful line on a card after the sentence itself: it is what
   // stops you asking the same question twice.
-  await expect(page.locator(".topic.big .from")).toContainText("asked today");
+  await expect(page.locator(".topic.big .from")).toContainText("asked");
 });

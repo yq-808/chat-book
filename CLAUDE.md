@@ -4,6 +4,19 @@ A mobile-first web app that hands you something to say when a conversation goes
 quiet. Read `README.md` first for what it does; this file is the things that are
 easy to get wrong when changing it.
 
+## How work ships, at this stage
+
+**Commit to `main`, push, and run `pnpm deploy`.** No branch, no PR, no review
+gate. There is one holder, one notebook and one environment, so a branch would
+only be a place for finished work to wait — and the fastest way to find out
+whether a change to this app is right is to hold it in a real conversation.
+
+That is a decision about the stage, not about care. The parts that catch real
+mistakes still run, and `deploy.sh` runs `typecheck`, `test` and `build` before
+it will ship anything. **Revisit this the moment a second person is committing**:
+the whole argument above rests on there being no one else whose work could be
+broken between your push and your deploy.
+
 ## The product constraint everything follows from
 
 The app is opened **one-handed, at arm's length, mid-conversation**, in the two
@@ -13,16 +26,26 @@ wrong in use:
 
 - **`/` deals a card on load.** No landing screen, no menu, no "start" button.
   If you find yourself adding a step before the first topic appears, don't.
+- **The picker has ONE dimension and two navigation buttons.** Fun/Real, Back,
+  Next. Every control that was there before — who you're with, which pack, three
+  grades of depth — was a decision to be made BEFORE the app did the thing it
+  exists to do, mid-sentence, one-handed. `pick.spec.ts` pins the control counts
+  (2 in the strip, 2 in the action row) so a scope control cannot creep back.
 - **The primary action is at the BOTTOM.** The top of a 6" phone is not
-  reachable one-handed. `phone.spec.ts` asserts "Another" sits below the halfway
-  line and on screen; it is there to fail a refactor that moves it.
+  reachable one-handed. `phone.spec.ts` asserts "Next" sits below the halfway
+  line and on screen; it is there to fail a refactor that moves it. The picker
+  fills the viewport (`.wrap.pick`, phone widths only) so that assertion holds
+  for every card rather than for the ones whose openers happen to be long.
 - **`opener` is a sentence you read aloud**, never a subject heading. "Travel"
   leaves the holder exactly where they started. Reject any topic that is a noun
   phrase.
 - **Follow-ups are visible, not behind a tap.** One question buys thirty seconds
   and then the silence is back with the phone in a pocket.
-- **44px minimum on anything tappable.** A miss costs more attention than the
-  interaction was worth, because the holder is looking at a person.
+- **44px minimum on anything tappable**, with two named exceptions. A miss costs
+  more attention than the interaction was worth, because the holder is looking at
+  a person. The star and "Used it" are smaller because both are marks a second
+  tap undoes; everything that moves you through the deck is 44 and `phone.spec.ts`
+  holds it there.
 
 ## Architecture
 
@@ -40,7 +63,45 @@ Same shape as the sibling `money-diary`, deliberately.
 build time. S3 is `fetch` + `node:crypto`. Keep it that way — if a change wants
 an SDK, that is a signal to look at what it is actually doing.
 
-### The scoping protocol — the one clever bit
+### The deck, and why Back is not a second draw
+
+The picker keeps every view it has dealt this sitting and an index into them.
+Back walks the index; Next walks it forward and only fetches when it reaches the
+end. That is what makes the gesture read as a feed rather than a re-roll — going
+back has to return the card you just had, not another draw that happens to be
+nearby, and a spec that only checked "the text changed" would not tell the
+difference. `pick.spec.ts` does.
+
+Two consequences worth knowing before editing `Pick.tsx`:
+
+- **A mark tapped on a card has to be written back into the deck entry**
+  (`patchCard`). The deck holds each card as it was DEALT, so without the patch,
+  swiping back shows an empty star and the next tap silently un-stars it.
+- **Dealing must not happen inside a `setDeck` updater.** React runs updaters
+  twice under StrictMode; a fetch in one is two requests and a card thrown away
+  unseen. `forward` reads `deck` from the closure for exactly this reason.
+
+Changing the tone throws the deck away: the cards behind you were drawn under a
+question you are no longer asking.
+
+### Tone is a coarsening of `depth`, not a rename of it
+
+The content has three grades (`light`/`medium`/`deep`) and the phone has two
+buttons: `fun` → light, `real` → medium + deep (`TONES` in `pick.ts`). Every
+depth belongs to exactly one tone, so the two buttons between them are the whole
+shelf and no topic is unreachable — `pick.test.ts` asserts the two pools sum to
+the whole. `--depth` still takes the finer grade on the CLI, where the reader is
+sitting at a laptop and can tell medium from deep, and it wins over `--tone`.
+
+### The scoping protocol — intact, but no longer on the phone
+
+The picker page sends no `friend` and no `pack`: it draws from the shared shelf,
+shows no scope, and offers no control to change one. The protocol below is still
+live on `/api/pick` and `pnpm pick --friend sam`, and it is still what
+`pick.test.ts` pins — but the only thing the phone reads a person's topics and
+`avoid` list on now is `/friend?id=…`. **Anything that puts a scope back on the
+picker has to put the `avoid` list back with it**; a personal draw without the
+list of what not to raise is the one combination this app must not ship.
 
 `pick` narrows to a person without any module importing another. Only `friends`
 knows which packs suit Sam; only `notebook` knows what is in them. So:

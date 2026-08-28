@@ -142,12 +142,6 @@
   line-height: 1.5;
   margin-top: var(--s2);
 }
-.opened .actions {
-  display: flex;
-  gap: var(--s2);
-  margin-top: var(--s4);
-}
-
 .back {
   display: inline-block;
   font-size: 13px;

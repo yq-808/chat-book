@@ -40,6 +40,28 @@ import type { PickView } from "./types.js";
  *  repeat feels like a callback rather than a rerun. */
 export const COOLDOWN_DAYS = 45;
 
+/**
+ * The one dimension the picker offers.
+ *
+ * Not a rename of `depth` — a COARSENING of it, and the coarsening is the point.
+ * Three buttons is three decisions, and the screen is held one-handed in the two
+ * seconds before a pause becomes a silence; the only question the holder can
+ * actually answer that fast is "do I want this light or do I want this real".
+ * `depth` stays as it is in the content and on the CLI, because a writer sitting
+ * at a laptop CAN tell medium from deep and the extra grade costs them nothing.
+ */
+export type Tone = "fun" | "real";
+
+/** Which depths each tone draws. Every depth belongs to exactly one tone, so the
+ *  two together are the whole shelf and no topic is unreachable. */
+export const TONES: Record<Tone, Depth[]> = {
+  fun: ["light"],
+  real: ["medium", "deep"],
+};
+
+export const asTone = (value: string | null | undefined): Tone | undefined =>
+  value === "fun" || value === "real" ? value : undefined;
+
 /** Relative weights. Multiplied, so a starred personal topic is 6x a plain one. */
 const STARRED_WEIGHT = 3;
 const PERSONAL_WEIGHT = 2;
@@ -50,8 +72,11 @@ export interface DrawOptions {
   /** Refs already shown in this sitting, so "Next" moves on rather than
    *  re-rolling the same card. */
   exclude?: string[];
-  /** Only deal topics of this weight. */
+  /** Only deal topics of this weight. The CLI's grade; the page uses `tone`. */
   depth?: Depth;
+  /** Only deal topics on this side of the one dimension the page offers.
+   *  Ignored when `depth` names an exact grade — that is the finer answer. */
+  tone?: Tone;
   /** Pin the randomness, for tests and for a shareable link. */
   seed?: number;
   now?: number;
@@ -85,11 +110,16 @@ export async function draw(
   const excluded = new Set(options.exclude ?? []);
   const now = options.now ?? Date.now();
 
+  // Null means "every depth". One set built once, so the two loops below cannot
+  // drift into filtering differently — which would show a pool count taken from
+  // one rule and a card drawn under the other.
+  const depths = allowedDepths(options);
+
   const candidates: TopicCard[] = [];
   for (const pool of pools) {
     for (const card of pool.cards) {
       if (excluded.has(card.ref)) continue;
-      if (options.depth && card.topic.depth !== options.depth) continue;
+      if (depths && !depths.has(card.topic.depth)) continue;
       if (!card.personal && endorsed && !endorsed.has(card.sourceId)) continue;
       candidates.push(card);
     }
@@ -103,7 +133,7 @@ export async function draw(
     wrapped = true;
     for (const pool of pools) {
       for (const card of pool.cards) {
-        if (options.depth && card.topic.depth !== options.depth) continue;
+        if (depths && !depths.has(card.topic.depth)) continue;
         if (!card.personal && endorsed && !endorsed.has(card.sourceId)) continue;
         candidates.push(card);
       }
@@ -125,10 +155,19 @@ export async function draw(
       friend: scope.friend,
       pack: scope.pack,
       depth: options.depth,
+      tone: options.tone,
       label: scopeLabel,
     },
     avoid,
   };
+}
+
+/** The depths a draw may deal, or null for all of them. An exact `depth` wins
+ *  over a `tone`: it is the narrower answer, and only one caller sends it. */
+function allowedDepths(options: DrawOptions): Set<Depth> | null {
+  if (options.depth) return new Set([options.depth]);
+  if (options.tone) return new Set(TONES[options.tone]);
+  return null;
 }
 
 /** One card's relative likelihood. Exported for the test that pins the ordering

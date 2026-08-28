@@ -48,13 +48,10 @@ export default function Pack() {
               <h2>{view.title}</h2>
             </div>
             {view.blurb ? <div className="blurb">{view.blurb}</div> : null}
-            <div className="actions">
-              <a href={`/?pack=${encodeURIComponent(view.id)}`}>
-                <button type="button" className="primary">
-                  Deal from this pack
-                </button>
-              </a>
-            </div>
+            {/* No "deal from this pack" button. The picker draws from the whole
+                shelf and shows no scope, so a link that narrowed it would leave
+                you on a page with a mysteriously small pool and nothing on
+                screen saying why, or how to get back out of it. */}
           </div>
 
           {view.cards.map((card) => (

@@ -10,6 +10,7 @@ import type {
   SavedView,
   ModulesPayload,
   Depth,
+  Tone,
 } from "./types";
 
 /**
@@ -49,7 +50,9 @@ export interface PickQuery {
   friend?: string;
   pack?: string;
   depth?: Depth;
-  /** Refs already seen this sitting, so "Another" moves on. */
+  /** The one dimension the picker page offers. */
+  tone?: Tone;
+  /** Refs already seen this sitting, so "Next" moves on. */
   exclude?: string[];
 }
 
@@ -59,6 +62,7 @@ export function getPick(query: PickQuery = {}): Promise<PickView> {
   if (query.friend) params.set("friend", query.friend);
   if (query.pack) params.set("pack", query.pack);
   if (query.depth) params.set("depth", query.depth);
+  if (query.tone) params.set("tone", query.tone);
   if (query.exclude?.length) params.set("exclude", query.exclude.join(","));
   const qs = params.toString();
   return getJson(`/api/pick${qs ? `?${qs}` : ""}`);

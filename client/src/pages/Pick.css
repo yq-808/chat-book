@@ -1,24 +1,62 @@
-/* The picker. Everything here serves one shape: scope at the top, one card in
- * the middle, the action under your thumb. */
+/* The picker. Everything here serves one shape: one dimension at the top, one
+ * card in the middle, Back and Next under your thumb. */
+
+/*
+ * The page fills the phone, and that is a correctness rule rather than a taste
+ * one.
+ *
+ * Laid out normally, the buttons sit wherever the sentence happened to end — so
+ * a two-line opener puts Next in the middle of the screen and a six-line one
+ * puts it in the thumb's arc, and the app's central layout claim holds or fails
+ * depending on which card came up. Filling the viewport pins the row to the
+ * bottom for every card, and lets the one card float in the space above it.
+ *
+ * Phone only. On a laptop the bottom bar is unpinned and in flow, there is no
+ * thumb to be near, and a stretched column would just be a lot of paper.
+ */
+@media (max-width: 719px) {
+  .wrap.pick {
+    display: flex;
+    flex-direction: column;
+    min-height: 80vh;
+    /* body's padding, subtracted back off: top, then the bar and the space kept
+       clear beneath it. `dvh` so the row does not hide under Safari's toolbar
+       when it expands. */
+    min-height: calc(
+      100dvh - var(--s5) - var(--bar) - var(--s6) - env(safe-area-inset-bottom)
+    );
+  }
+  .wrap.pick .pick-card {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+}
 
 .pick-actions {
   display: flex;
   gap: var(--s2);
   margin-top: var(--s4);
 }
-/* "Another" takes the width because it is the button pressed ninety percent of
-   the time, and a thumb finds a wide target without being aimed. */
-.pick-actions .another {
+/* Next takes the width because it is the button pressed ninety percent of the
+   time, and a thumb finds a wide target without being aimed. Back is deliberately
+   the small one: it is the correction, not the action. */
+.pick-actions .next {
   flex: 1;
 }
-.pick-actions .used {
+.pick-actions .back-btn {
   flex: none;
-  padding-inline: var(--s4);
+  padding-inline: var(--s5);
 }
-.pick-actions .used.on {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-  background: var(--accent-soft);
+
+/* The two tone buttons. Wider than a plain chip and set to the 44px tap target,
+   because unlike the scope chips they used to sit beside, these two ARE the
+   page's only control besides Back and Next. */
+.strip .chip.tone {
+  min-height: 44px;
+  padding: 0 var(--s5);
+  font-size: 14px;
 }
 
 .pick-count {
@@ -30,21 +68,31 @@
   color: var(--ink-faint);
   font-size: 12px;
 }
-
-/* A separator inside the scope strip, between "who" and "how deep". */
-.strip .divider {
-  width: 1px;
-  align-self: stretch;
-  margin: 4px 2px;
-  background: var(--rule);
+/* The gesture is the primary way through the deck, and a gesture with nothing on
+   screen to suggest it is a gesture nobody finds. Rendered only until the first
+   move, so it is a hint rather than a permanent instruction. */
+.swipe-hint {
+  margin-top: var(--s3);
+  text-align: center;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--ink-faint);
+}
+/* A pointer has no swipe. Saying so on a laptop would be an instruction that
+   does not work — the arrow keys are the equivalent, and the buttons are right
+   there either way. */
+@media (hover: hover) and (pointer: fine) {
+  .swipe-hint {
+    display: none;
+  }
 }
 
 /*
- * The placeholder that holds the card's space while the next one loads.
+ * The card, and the surface the swipe is measured on.
  *
- * A spinner would be wrong here. The gap between "Another" and the new card is
+ * A spinner would be wrong here. The gap between a swipe and the new card is
  * ~100ms on a bucket, and the layout collapsing and reopening across it is far
- * more distracting than the wait — especially since the button under your thumb
+ * more distracting than the wait — especially since the buttons under your thumb
  * would move. So the box keeps its height and the old card simply fades.
  */
 .pick-card {
