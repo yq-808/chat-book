@@ -62,11 +62,15 @@ test("opening the app deals a card, with no interaction at all", async ({ page }
 
 test("the follow-ups are on screen with the opener, not behind a tap", async ({ page }) => {
   await page.goto("/");
-  // Two fixture topics carry follow-ups in a pool of six; deal until one comes up.
-  for (let i = 0; i < 25; i++) {
-    if ((await page.locator(".topic .next li").count()) > 0) break;
+  // Two fixture topics carry follow-ups in a pool of six, so this deals until one
+  // comes up. `toPass` rather than a bare loop, because forward is a FETCH at the
+  // end of the deck: twenty-five presses in a row are twenty-four the deck is too
+  // busy to hear, and the spec then fails having barely moved.
+  await expect(async () => {
+    if ((await page.locator(".topic .next li").count()) > 0) return;
     await next(page);
-  }
+    throw new Error("this card has no follow-ups; deal another");
+  }).toPass({ timeout: 20_000 });
   await expect(page.locator(".topic .next li").first()).toBeVisible();
 });
 
@@ -83,7 +87,9 @@ test("going back returns the card you just had, not another draw", async ({ page
   // identical on any spec that only checked the text changed.
   await page.goto("/");
   const first = await opener(page);
-  await next(page);
+  // `nextLanded`, not `next`: this is the end of the deck, so forward is a fetch
+  // and reading the opener straight after the key press reads the OLD card.
+  await nextLanded(page);
   const second = await opener(page);
   expect(second).not.toBe(first);
 

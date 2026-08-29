@@ -6,27 +6,32 @@
  * opening on day one; editing the JSON afterwards is the point, and re-running
  * will overwrite it (see `--force`).
  *
- * ## Every opener here is written for a TABLE
+ * ## Asked once, of nobody in particular
  *
- * Not for one listener. That is the constraint that shaped all of them, and it
- * is stricter than it sounds — most "conversation starters" are interview
- * questions, and an interview question asked in a group of five leaves four
- * people watching one person answer.
+ * These are for a room rather than for one listener — but "for a room" is not
+ * the same as "for a party", and the difference is the whole voice of the app.
  *
- * So each opener has to pass three tests:
+ * A card that says *everyone go round, smallest wins* has appointed a host and
+ * given everybody a turn they now have to take. That plays as a game show, and
+ * the person at the table who did not want a turn is the one it costs. The card
+ * is supposed to make the room easier, not busier.
  *
- *  1. **Anyone can go first.** No shared history with the asker, nothing only
+ * So an opener is asked ONCE, to the air, and then left alone. Three tests:
+ *
+ *  1. **Anyone can pick it up.** No shared history with the asker, nothing only
  *     one person could know. "What do you remember about the first time we met?"
  *     is a fine question and a dead card — it seats everybody else as audience.
- *  2. **Everyone has an answer.** The best ones go round the table on their own,
- *     without anyone having to run it.
- *  3. **The answers are worth hearing side by side.** Comparison is what a group
- *     can do that a pair cannot: whose is smallest, who disagrees, who is lying.
+ *  2. **Anyone can also let it pass.** No "everyone", no "go round", no naming,
+ *     no winner. Silence from one person has to be an ordinary thing rather than
+ *     a turn they skipped.
+ *  3. **It is worth more than one answer.** The good ones keep going on their
+ *     own, because the second person has something to add — not because a rule
+ *     says they are next.
  *
- * The follow-ups follow from the same thing. In a group the failure mode is one
- * person being cross-examined, so most of these PASS THE QUESTION ON — "who's
- * got a better one", "who here disagrees" — rather than digging further into the
- * first answer.
+ * The follow-ups come from the same place. They WIDEN — *anyone else find that?*,
+ * *does it go the other way?* — rather than pressing the person who spoke or
+ * nominating who is up. In a group the failure mode is one person quietly being
+ * cross-examined, and a follow-up is the easiest way to cause it.
  *
  * And they are still sentences you READ ALOUD. A card saying "Travel" leaves you
  * exactly where you started, mid-silence, now also composing a sentence.
@@ -48,108 +53,108 @@ interface P { title: string; blurb: string; emoji: string; topics: T[] }
 const packs: Record<string, P> = {
   rescue: {
     title: "Rescue",
-    blurb: "The table just went quiet. Say one of these and let it go round.",
+    blurb: "The room's gone quiet. Ask one of these and let whoever wants it take it.",
     emoji: "🛟",
     topics: [
-      { id: "week-thing", depth: "light", opener: "One thing from this week you're still thinking about — everyone gets a go.", followups: ["Whose is the good kind of still-thinking-about?", "Who hasn't told anyone else yet?"] },
-      { id: "small-good", depth: "light", opener: "Smallest thing that's made you happy this week. Smallest wins.", followups: ["Can anyone go smaller?", "Whose is the most embarrassing?"] },
-      { id: "looking-forward", depth: "light", opener: "What's everyone actually looking forward to? Not the polite answer.", followups: ["Whose is soonest?", "Who's got nothing, and is that fine?"] },
-      { id: "recommend", depth: "light", opener: "What have you each watched or read lately that you'd make the rest of us sit through?", followups: ["Who here has already seen it?", "What did everyone give up on halfway?"] },
-      { id: "learning", depth: "light", opener: "What's everyone trying to get better at at the moment?", followups: ["Who started most recently?", "Which of these would the rest of us be worst at?"] },
-      { id: "free-tuesday", depth: "medium", opener: "A free Tuesday, nothing you have to do. What does each of you actually end up doing?", followups: ["Whose sounds best?", "Who'd waste it and know they were wasting it?"] },
-      { id: "changed-mind", depth: "medium", opener: "Something each of you has changed your mind about in the last year or two.", followups: ["What changed it?", "Is anyone here still on the old side of that?"] },
-      { id: "who-lately", depth: "light", opener: "Who have you each seen lately that you hadn't seen in ages?", followups: ["Same as before, or different?", "Who's overdue at this table?"] },
-      { id: "annoying", depth: "light", opener: "A small thing that annoys each of you far more than it should.", followups: ["Who's got the pettiest?", "Does anyone here do that exact thing?"] },
-      { id: "good-at", depth: "medium", opener: "What's everyone unusually good at that never comes up?", followups: ["Who at this table would you back in a crisis?", "Does anyone want to prove it?"] },
-      { id: "this-year", depth: "medium", opener: "Has this year gone the way any of you expected it to?", followups: ["Who called it?", "What did nobody see coming?"] },
-      { id: "phone-photo", depth: "light", opener: "Last photo on your phone. Everyone, no cheating, no scrolling first.", followups: ["Whose needs the most explaining?", "Who's got the best one they'd forgotten about?"] },
+      { id: "week-thing", depth: "light", opener: "Anything from this week that's still on your mind?", followups: ["Is it the good kind or the other kind?", "Does it usually stay this long?"] },
+      { id: "small-good", depth: "light", opener: "Something small that's gone right lately — anyone got one?", followups: ["Would you have noticed it a year ago?", "Anyone else keep track of those?"] },
+      { id: "looking-forward", depth: "light", opener: "Anything coming up you're quietly looking forward to?", followups: ["Is it the thing itself or the run-up to it?", "Anyone got nothing, and is that fine?"] },
+      { id: "recommend", depth: "light", opener: "Read or watched anything lately that you'd actually recommend?", followups: ["What made it stick?", "Anything you gave up on halfway?"] },
+      { id: "learning", depth: "light", opener: "Anyone trying to get better at something at the moment?", followups: ["How's it going, honestly?", "What made you start?"] },
+      { id: "free-tuesday", depth: "medium", opener: "A free day with nothing in it — what does yours actually look like?", followups: ["Restful, or does it get away from you?", "When did you last have one?"] },
+      { id: "changed-mind", depth: "medium", opener: "Anything you've changed your mind about in the last year or so?", followups: ["What changed it?", "Anyone still on the other side of that?"] },
+      { id: "who-lately", depth: "light", opener: "Seen anyone lately you hadn't seen in ages?", followups: ["Was it like it used to be?", "Anyone you're overdue with?"] },
+      { id: "annoying", depth: "light", opener: "Is there a small thing that annoys you far more than it should?", followups: ["Any idea why that one?", "Anyone else have the same one?"] },
+      { id: "good-at", depth: "medium", opener: "Is there something you're good at that never really comes up?", followups: ["Where did that come from?", "Do you ever get to use it?"] },
+      { id: "this-year", depth: "medium", opener: "Has this year gone the way you thought it would?", followups: ["What's been the surprise?", "Anything you'd have bet against?"] },
+      { id: "phone-photo", depth: "light", opener: "Last photo you took — what was going on in it?", followups: ["Do you take a lot, or hardly any?", "Anything on there you'd never delete?"] },
     ],
   },
 
   "warm-ups": {
     title: "Warm-ups",
-    blurb: "Low stakes. Works with a table where half of you have just met.",
+    blurb: "Low stakes and easy to answer. Fine with people you've only just met.",
     emoji: "🌤",
     topics: [
-      { id: "how-here", depth: "light", opener: "How does everyone here know everyone else? Someone start the map.", followups: ["Who's newest to this group?", "Who introduced who?"] },
-      { id: "morning", depth: "light", opener: "Morning people and night people. Everyone declare, honestly.", followups: ["Has anyone changed sides?", "Whose day starts earliest?"] },
-      { id: "commute", depth: "light", opener: "What's everyone's journey to work like — and who's got it worst?", followups: ["Would anyone move to fix it?", "What do you do with that time?"] },
-      { id: "hometown", depth: "light", opener: "Where did everyone grow up, and who would move back?", followups: ["What would you miss?", "What do people get wrong about it?"] },
-      { id: "weekend-shape", depth: "light", opener: "What does a good weekend look like for each of you?", followups: ["Who had one most recently?", "What ruins it?"] },
-      { id: "coffee-order", depth: "light", opener: "Everyone's usual order, and how long you've had it.", followups: ["Whose is the most annoying to say out loud?", "Who's changed theirs, and why?"] },
-      { id: "first-job", depth: "light", opener: "First job each — go round. Worst one wins.", followups: ["Who lasted the shortest?", "What did it teach you that stuck?"] },
-      { id: "phone-app", depth: "light", opener: "Which app does everyone open most that they're not proud of?", followups: ["Who's deleted one and survived?", "Whose screen time would shock the table?"] },
-      { id: "sunday", depth: "light", opener: "What's everyone's Sunday evening actually like?", followups: ["Who dreads it most?", "Has anyone found the fix?"] },
-      { id: "party-trick", depth: "light", opener: "Everyone name a party trick or a useless talent. Someone has to go first.", followups: ["Who's exaggerating?", "Who can prove it right now?"] },
+      { id: "how-here", depth: "light", opener: "How do people here know each other? There's usually a link nobody's heard.", followups: ["Who met most recently?", "Anyone here met through someone who isn't?"] },
+      { id: "morning", depth: "light", opener: "Morning or night — which one are you, really?", followups: ["Has that always been true?", "Does your week let you be it?"] },
+      { id: "commute", depth: "light", opener: "How do you get to work, and how do you feel about it?", followups: ["Dead time, or good time?", "Would you move to change it?"] },
+      { id: "hometown", depth: "light", opener: "Where did you grow up, and would you ever move back?", followups: ["What do people get wrong about it?", "What would you miss?"] },
+      { id: "weekend-shape", depth: "light", opener: "What does a good weekend look like for you?", followups: ["When did you last get one?", "What tends to ruin it?"] },
+      { id: "coffee-order", depth: "light", opener: "What's your usual order, and how long have you had it?", followups: ["Ever changed it?", "Anyone here order the same thing?"] },
+      { id: "first-job", depth: "light", opener: "What was your first job, and how long did you last?", followups: ["Did it teach you anything that stuck?", "Could you do it now?"] },
+      { id: "phone-app", depth: "light", opener: "Which app do you open most that you'd rather you didn't?", followups: ["Ever deleted one?", "Does it actually make the day worse?"] },
+      { id: "sunday", depth: "light", opener: "What's a Sunday evening like for you?", followups: ["Has it always felt like that?", "Anyone found something that helps?"] },
+      { id: "party-trick", depth: "light", opener: "Anyone got a useless talent? No pressure to prove it.", followups: ["Where did you pick it up?", "Has it ever once been useful?"] },
     ],
   },
 
   "right-now": {
     title: "Right now",
-    blurb: "What everyone's actually up to this month, rather than in general.",
+    blurb: "What people are actually up to this month, rather than in general.",
     emoji: "📅",
     topics: [
-      { id: "occupying", depth: "medium", opener: "What's taking up most of everyone's head right now?", followups: ["Whose is the heaviest?", "Is anyone thinking about nothing, and how?"] },
-      { id: "decision", depth: "medium", opener: "Is anyone here trying to decide something? Put it to the table.", followups: ["What would make it obvious?", "Who's the worst person here to ask?"] },
-      { id: "busy-real", depth: "medium", opener: "Is everyone actually busy, or the kind of busy where nothing's happening?", followups: ["Which do you prefer?", "Who here is genuinely not busy?"] },
-      { id: "home", depth: "light", opener: "How's everyone's flat or house situation?", followups: ["Who's moving next?", "What's the one thing you'd change?"] },
-      { id: "sleep", depth: "light", opener: "How's everyone sleeping? Honestly.", followups: ["Who's got a trick that works?", "Who's the worst offender here?"] },
-      { id: "unfinished", depth: "medium", opener: "What did each of you start this year and not finish?", followups: ["Who's closest to finishing?", "Whose is never getting finished?"] },
-      { id: "spending", depth: "light", opener: "Best thing anyone's bought this year. Then the worst.", followups: ["Who's got the biggest regret?", "Whose was an impulse?"] },
-      { id: "people-see", depth: "medium", opener: "Who is everyone seeing a lot of lately, and is that on purpose?", followups: ["Who have you drifted from?", "Anyone here you'd see more of?"] },
-      { id: "plan-next", depth: "light", opener: "Next thing in everyone's calendar that isn't work.", followups: ["Whose idea was it?", "Who's going to cancel?"] },
+      { id: "occupying", depth: "medium", opener: "What's taking up most of your head at the moment?", followups: ["Is it something you chose?", "Will it still be there in a month?"] },
+      { id: "decision", depth: "medium", opener: "Anyone in the middle of deciding something?", followups: ["What would make it obvious?", "Actually stuck, or just waiting?"] },
+      { id: "busy-real", depth: "medium", opener: "Are you busy at the moment, or the kind of busy where nothing happens?", followups: ["Which do you prefer?", "When did it last go quiet?"] },
+      { id: "home", depth: "light", opener: "How's the flat or house situation?", followups: ["One thing you'd change?", "Would you move if it were easy?"] },
+      { id: "sleep", depth: "light", opener: "How are people sleeping at the moment?", followups: ["Falling asleep, or staying asleep?", "Has anything ever helped?"] },
+      { id: "unfinished", depth: "medium", opener: "Anything you started this year and quietly stopped?", followups: ["Would you pick it up again?", "Was stopping the right call?"] },
+      { id: "spending", depth: "light", opener: "Best thing you've bought this year? And the worst?", followups: ["Was the good one a surprise?", "Anything you keep meaning to buy?"] },
+      { id: "people-see", depth: "medium", opener: "Who are you seeing a lot of lately, and is that on purpose?", followups: ["Anyone you've drifted from without meaning to?", "Would it be easy to fix?"] },
+      { id: "plan-next", depth: "light", opener: "What's the next thing in your calendar that isn't work?", followups: ["Whose idea was it?", "Looking forward to it, or not really?"] },
     ],
   },
 
   "memory-lane": {
     title: "Memory lane",
-    blurb: "Everyone's own past, out loud and side by side. Best with a drink.",
+    blurb: "Old ground, gently. Better late in an evening than over lunch.",
     emoji: "📼",
     topics: [
-      { id: "nineteen", depth: "light", opener: "What was everyone like at nineteen? Be honest, someone here can check.", followups: ["Who's changed the most?", "Who's changed the least?"] },
-      { id: "teenage-bedroom", depth: "light", opener: "What was on everyone's bedroom wall at fifteen?", followups: ["Who'd still defend theirs?", "What replaced it?"] },
-      { id: "near-miss", depth: "medium", opener: "Everyone's near miss — the job, the place, the person you almost went with.", followups: ["Whose other life sounds best?", "What decided it, in the end?"] },
-      { id: "best-year", depth: "medium", opener: "Which year of your life would each of you live again exactly as it was?", followups: ["Who picked a recent one?", "Which year would you skip?"] },
-      { id: "old-friend", depth: "medium", opener: "Someone each of you was close to and completely lost touch with.", followups: ["Falling out, or just drift?", "Who's going to message them tonight?"] },
-      { id: "taught-you", depth: "deep", opener: "Who taught each of you something you still use every day?", followups: ["Do they know?", "Whose is a teacher, and whose is a stranger?"] },
-      { id: "first-money", depth: "light", opener: "First thing everyone bought with their own money.", followups: ["Who still has it?", "Whose was the worst purchase?"] },
-      { id: "school-wrong", depth: "medium", opener: "What did school get completely wrong about each of you?", followups: ["Who peaked there?", "Did anyone there get it right?"] },
-      { id: "longest-known", depth: "medium", opener: "How did each of you meet the person you've known longest?", followups: ["What was the first impression?", "Was it right?"] },
+      { id: "nineteen", depth: "light", opener: "What were you like at nineteen?", followups: ["What's still true?", "Would that person be surprised by now?"] },
+      { id: "teenage-bedroom", depth: "light", opener: "What was on your bedroom wall at fifteen?", followups: ["Would you defend it?", "What replaced it?"] },
+      { id: "near-miss", depth: "medium", opener: "Is there a job, a place or a person you almost went with?", followups: ["Do you think about it?", "What decided it, in the end?"] },
+      { id: "best-year", depth: "medium", opener: "Is there a year of your life you'd live again exactly as it was?", followups: ["What made it that one?", "Did you know at the time?"] },
+      { id: "old-friend", depth: "medium", opener: "Anyone you were close to and completely lost touch with?", followups: ["A falling out, or just drift?", "Could you message them tomorrow?"] },
+      { id: "taught-you", depth: "deep", opener: "Is there someone who taught you something you still use every day?", followups: ["Do they know that?", "Was it deliberate on their part?"] },
+      { id: "first-money", depth: "light", opener: "First thing you bought with your own money?", followups: ["Do you still have it?", "Was it worth it?"] },
+      { id: "school-wrong", depth: "medium", opener: "Did school get you about right, or completely wrong?", followups: ["Was there anyone there who got it?", "Did it take long to shake off?"] },
+      { id: "longest-known", depth: "medium", opener: "The person you've known longest — how did the two of you meet?", followups: ["What was the first impression?", "Was it right?"] },
     ],
   },
 
   hypotheticals: {
     title: "Hypotheticals",
-    blurb: "Silly enough to rescue a flat moment, and they go round the table twice.",
+    blurb: "Nothing at stake, so nobody has to be careful. Good for a flat moment.",
     emoji: "🎲",
     topics: [
-      { id: "one-skill", depth: "light", opener: "One skill downloaded into your head overnight. Everyone pick.", followups: ["Whose is the most useful?", "Who picked something purely selfish?"] },
-      { id: "dinner-three", depth: "light", opener: "One extra chair at this table tonight, anyone alive or dead. Everyone name theirs.", followups: ["Whose guest would ruin the evening?", "Who'd be a disappointment in person?"] },
-      { id: "year-anywhere", depth: "light", opener: "A year anywhere in the world, paid for. Where's everyone going?", followups: ["Who'd come back early?", "Who's going alone?"] },
-      { id: "delete-invention", depth: "light", opener: "Everyone un-invents one thing. What goes?", followups: ["Whose choice breaks the most?", "Who'd defend theirs hardest?"] },
-      { id: "witness", depth: "light", opener: "One hour of history each, watched from the corner of the room. Which hour?", followups: ["Whose would you want to watch too?", "Would you tell anyone what you saw?"] },
-      { id: "run-thing", depth: "light", opener: "Everyone has to run one business for the rest of their life. Which one?", followups: ["Who'd actually be good at it?", "Whose would you put money into?"] },
-      { id: "stranded", depth: "light", opener: "This exact table is stranded somewhere for a week. Who does what?", followups: ["Who's in charge, and does everyone agree?", "Who thinks they're more useful than they are?"] },
-      { id: "swap-day", depth: "light", opener: "You each swap lives with someone at this table for a day. Who picks who?", followups: ["Whose day is the easiest?", "What would you break?"] },
-      { id: "last-meal", depth: "light", opener: "Last meal, everyone. The real answer, not the impressive one.", followups: ["Who's cooking it?", "Whose is the saddest?"] },
-      { id: "letter", depth: "medium", opener: "A letter arrives for each of you from ten years ahead. What's the first line?", followups: ["Who's hoping it doesn't mention something?", "Who wouldn't open it?"] },
+      { id: "one-skill", depth: "light", opener: "One skill in your head overnight, no work involved. What is it?", followups: ["Useful, or just fun?", "Would you actually use it?"] },
+      { id: "dinner-three", depth: "light", opener: "One more chair at this table tonight, anyone at all. Who's in it?", followups: ["Would they enjoy the evening?", "What would you ask them?"] },
+      { id: "year-anywhere", depth: "light", opener: "A year anywhere in the world, paid for. Where?", followups: ["Alone, or with people?", "Would you come back early?"] },
+      { id: "delete-invention", depth: "light", opener: "You can un-invent one thing. What goes?", followups: ["What breaks if it does?", "Would we be happier?"] },
+      { id: "witness", depth: "light", opener: "One hour of history, watched from the corner of the room. Which hour?", followups: ["Would you tell anyone what you saw?", "Would it change anything?"] },
+      { id: "run-thing", depth: "light", opener: "If you had to run one small business forever, what would it be?", followups: ["Would you be any good at it?", "Would you still like it after a year?"] },
+      { id: "stranded", depth: "light", opener: "A week somewhere with no phone and nothing to do. Appealing or awful?", followups: ["What would you miss first?", "Ever come close to it?"] },
+      { id: "swap-day", depth: "light", opener: "Whose job would you want to try for a day? Anyone's, any job.", followups: ["Would you be terrible at it?", "What would you want to know first?"] },
+      { id: "last-meal", depth: "light", opener: "Last meal — the real answer, not the impressive one.", followups: ["Where are you eating it?", "Is it something you actually eat?"] },
+      { id: "letter", depth: "medium", opener: "A letter turns up from ten years ahead. Would you open it?", followups: ["What would you want it to say?", "What would you rather not know?"] },
     ],
   },
 
   opinions: {
     title: "Opinions",
-    blurb: "Cheerful disagreement — the one thing a table does better than a pair.",
+    blurb: "Cheerful disagreement — the thing a group does better than a pair.",
     emoji: "🔥",
     topics: [
-      { id: "overrated", depth: "light", opener: "Most overrated thing everyone else loves. Go, and expect an argument.", followups: ["Who at this table is offended?", "What's the underrated opposite?"] },
-      { id: "hill", depth: "medium", opener: "Everyone's hill to die on that doesn't matter at all.", followups: ["Who's got the pettiest?", "Is anyone here on the other side of it?"] },
-      { id: "advice-bad", depth: "medium", opener: "A piece of standard advice this table thinks is just wrong.", followups: ["Who's been given it?", "What would you say instead?"] },
-      { id: "worth-money", depth: "light", opener: "What's worth paying far more for than people do — and what's not worth paying for at all?", followups: ["Who disagrees hardest?", "When did you work that out?"] },
-      { id: "rules", depth: "light", opener: "A rule each of you follows that nobody asked you to.", followups: ["Whose is the strangest?", "Has anyone ever broken theirs?"] },
-      { id: "split", depth: "light", opener: "Name something completely trivial this table would split down the middle on.", followups: ["Let's find out — hands up.", "Who's surprised by the split?"] },
-      { id: "future-wrong", depth: "medium", opener: "What will we all look back on in twenty years and wince at?", followups: ["Who here is part of it?", "What's the version of that from twenty years ago?"] },
-      { id: "quit", depth: "medium", opener: "What should more people quit? Everyone answers.", followups: ["Who's already quit it?", "Who should and won't?"] },
-      { id: "compliment", depth: "medium", opener: "The best compliment someone could give each of you.", followups: ["Has anyone here ever given it?", "Which compliment would annoy you?"] },
+      { id: "overrated", depth: "light", opener: "Anything everyone seems to love that you just don't?", followups: ["When did you decide that?", "Anyone want to defend it?"] },
+      { id: "hill", depth: "medium", opener: "Got a hill you'd die on that doesn't matter at all?", followups: ["How long have you held it?", "Has anyone ever agreed with you?"] },
+      { id: "advice-bad", depth: "medium", opener: "Is there a piece of standard advice you think is just wrong?", followups: ["Were you ever given it?", "What would you say instead?"] },
+      { id: "worth-money", depth: "light", opener: "What's worth paying more for than people think? And what isn't?", followups: ["When did you work that out?", "Anyone here disagree?"] },
+      { id: "rules", depth: "light", opener: "Do you have a rule you follow that nobody asked you to?", followups: ["Where did it come from?", "Ever broken it?"] },
+      { id: "split", depth: "light", opener: "Something trivial that people are strangely divided about — got one?", followups: ["Which side are you on?", "Anyone here on the other side?"] },
+      { id: "future-wrong", depth: "medium", opener: "What will we look back on in twenty years and wince at?", followups: ["Are we all part of it?", "What's the version of that from twenty years ago?"] },
+      { id: "quit", depth: "medium", opener: "Is there something you think more people should just quit?", followups: ["Did you quit it?", "What's hard about stopping?"] },
+      { id: "compliment", depth: "medium", opener: "What's the best compliment someone could give you?", followups: ["Has anyone ever said it?", "Is there one that annoys you?"] },
     ],
   },
 
@@ -158,13 +163,13 @@ const packs: Record<string, P> = {
     blurb: "For a table where nobody quite knows what the others do all day.",
     emoji: "💼",
     topics: [
-      { id: "explain-job", depth: "light", opener: "Everyone explain what they actually do all day. Not the job title — the day.", followups: ["Whose sounds hardest?", "Which part would the rest of us cut?"] },
-      { id: "good-day", depth: "light", opener: "What does a genuinely good day at work look like for each of you?", followups: ["Who gets the most of them?", "What makes the bad ones bad?"] },
-      { id: "best-boss", depth: "medium", opener: "Best person anyone here has worked for, and what they did differently.", followups: ["Has anyone tried doing it themselves?", "Worst one — no names needed."] },
-      { id: "leave-if", depth: "medium", opener: "What would have to happen for each of you to leave?", followups: ["Who's closest to it?", "Where would you go?"] },
-      { id: "proud-work", depth: "medium", opener: "The piece of work everyone's proudest of.", followups: ["Did anyone notice at the time?", "Could you do it again?"] },
-      { id: "other-life", depth: "medium", opener: "If everyone had taken a completely different path, what would you be doing now?", followups: ["Whose other life sounds best?", "Is it too late?"] },
-      { id: "learned-hard", depth: "medium", opener: "What has everyone learned the hard way that they'd tell someone starting out?", followups: ["Who told you, and did you listen?", "What are you still learning the hard way?"] },
+      { id: "explain-job", depth: "light", opener: "What do you actually do all day? Not the job title — the day.", followups: ["Which part would you cut?", "Is it what you thought it would be?"] },
+      { id: "good-day", depth: "light", opener: "What does a genuinely good day at work look like?", followups: ["How often do you get one?", "What makes the bad ones bad?"] },
+      { id: "best-boss", depth: "medium", opener: "Best person you've worked for — what did they do differently?", followups: ["Ever tried doing it yourself?", "Did you tell them?"] },
+      { id: "leave-if", depth: "medium", opener: "What would have to happen for you to leave?", followups: ["Is any of that close?", "Where would you go?"] },
+      { id: "proud-work", depth: "medium", opener: "Is there a piece of work you're properly proud of?", followups: ["Did anyone notice at the time?", "Could you do it again?"] },
+      { id: "other-life", depth: "medium", opener: "If you'd taken a different path, what would you be doing now?", followups: ["Better, or just different?", "Is it too late?"] },
+      { id: "learned-hard", depth: "medium", opener: "What have you learned the hard way that you'd tell someone starting out?", followups: ["Did anyone warn you?", "What are you still learning the hard way?"] },
     ],
   },
 
@@ -173,15 +178,15 @@ const packs: Record<string, P> = {
     blurb: "For a late hour and people who trust each other. Not a work lunch.",
     emoji: "🌊",
     topics: [
-      { id: "proud-quiet", depth: "deep", opener: "Something each of you is proud of that nobody would think to congratulate you for.", followups: ["Did anyone at this table know?", "What did it cost?"] },
-      { id: "afraid", depth: "deep", opener: "Something everyone here is quietly afraid of at the moment.", followups: ["How long has it been there?", "What would make it smaller?"] },
-      { id: "who-become", depth: "deep", opener: "Is everyone becoming the person they thought they'd be?", followups: ["Where's the gap?", "Is the gap a problem or a relief?"] },
-      { id: "forgive", depth: "deep", opener: "Is there someone each of you would like to be on better terms with?", followups: ["What's actually in the way?", "What would the first message say?"] },
-      { id: "enough", depth: "deep", opener: "What would 'enough' look like for each of you — the point where you'd stop pushing?", followups: ["Does anyone believe they'd stop?", "Has that number moved?"] },
-      { id: "hardest-year", depth: "deep", opener: "The hardest year anyone here has had, and what got you out of it.", followups: ["Who was there?", "What do you know now that you didn't then?"] },
-      { id: "regret-small", depth: "deep", opener: "A small regret that's stayed with each of you far longer than it should have.", followups: ["Could it still be fixed?", "Why that one and not a bigger one?"] },
-      { id: "seen", depth: "deep", opener: "Who in your life sees each of you most accurately?", followups: ["Is anyone at this table on that list?", "Do you like being seen that clearly?"] },
-      { id: "ten-years", depth: "deep", opener: "What does everyone want their life to look like in ten years — really, not the tidy answer?", followups: ["What's the first move?", "What's stopping the first move?"] },
+      { id: "proud-quiet", depth: "deep", opener: "Is there something you're proud of that nobody would think to congratulate you for?", followups: ["What did it take?", "Does anyone know about it?"] },
+      { id: "afraid", depth: "deep", opener: "Anything you're quietly worried about at the moment?", followups: ["How long has it been there?", "What would make it smaller?"] },
+      { id: "who-become", depth: "deep", opener: "Are you becoming the person you thought you'd be?", followups: ["Where's the gap?", "Is the gap a problem, or a relief?"] },
+      { id: "forgive", depth: "deep", opener: "Is there someone you'd like to be on better terms with?", followups: ["What's actually in the way?", "What would the first message say?"] },
+      { id: "enough", depth: "deep", opener: "What would 'enough' look like — the point where you'd stop pushing?", followups: ["Has that moved over the years?", "Do you believe you'd stop?"] },
+      { id: "hardest-year", depth: "deep", opener: "Is there a year you'd never want to repeat? What got you through it?", followups: ["Who was around?", "What do you know now that you didn't then?"] },
+      { id: "regret-small", depth: "deep", opener: "Is there a small regret that's stayed with you far longer than it should have?", followups: ["Could it still be fixed?", "Why that one, and not a bigger one?"] },
+      { id: "seen", depth: "deep", opener: "Who in your life sees you most accurately?", followups: ["Do they know that?", "Is it comfortable, being seen that clearly?"] },
+      { id: "ten-years", depth: "deep", opener: "What do you want life to look like in ten years — the real answer?", followups: ["What's the first move?", "What's stopping the first move?"] },
     ],
   },
 };

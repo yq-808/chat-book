@@ -10,11 +10,11 @@ the card follows your thumb and goes when you let it go.
 ```
 🛟 RESCUE                            USED IT   ☆
 
-One thing from this week you're still
-thinking about — everyone gets a go.
+Anything from this week that's still
+on your mind?
 
-→ Whose is the good kind of still-thinking-about?
-→ Who hasn't told anyone else yet?
+→ Is it the good kind or the other kind?
+→ Does it usually stay this long?
 
 
    swipe up for the next one · down to go back
@@ -29,18 +29,23 @@ them they are still the whole notebook.
 
 On a laptop the arrow keys do what the swipe does.
 
-## Written for a table, not for one listener
+## Asked once, of nobody in particular
 
 Every opener here has to work on a group of four or five, and that rules out
 most of what a conversation-starter list usually contains. "What do you remember
 about the first time we met?" is a fine question and a dead card: it seats
 everybody else in the room as an audience while two people talk.
 
-So each one has to pass three tests — anyone at the table can go first, everyone
-has an answer, and the answers are worth hearing side by side. The follow-ups
-are built the same way: most of them pass the question ON (*who's got a better
-one*, *who here disagrees*) rather than digging into the first answer, because
-in a group the failure mode is one person being cross-examined.
+Writing for a group is not the same as writing for a party, though, and that is
+the harder half. *Everyone go round, smallest wins* has appointed a host and
+handed each person a turn they now have to take — a game rather than a
+conversation, and the cost of it lands on whoever at that table did not want a
+turn.
+
+So a card asks once, to the air, and then leaves it there. Anyone can pick it
+up, anyone can let it pass, and it is worth more than one answer. The follow-ups
+work the same way: they widen (*anyone else find that?*, *does it go the other
+way?*) rather than pressing whoever spoke or naming who is up next.
 
 ## What's in it
 
@@ -93,8 +98,8 @@ you one instantly. Those are different tools.
     {
       "id": "small-good",
       "depth": "light",
-      "opener": "Smallest thing that's made you happy this week. Smallest wins.",
-      "followups": ["Can anyone go smaller?", "Whose is the most embarrassing?"]
+      "opener": "Something small that's gone right lately — anyone got one?",
+      "followups": ["Would you have noticed it a year ago?", "Anyone else keep track?"]
     }
   ]
 }
@@ -102,9 +107,10 @@ you one instantly. Those are different tools.
 
 Notes on the shape:
 
-- **`opener` is the sentence you say**, out loud, to everyone there. Not a
-  heading. If the card still needs translating into words while five people are
-  looking at you, it has failed.
+- **`opener` is the sentence you say**, out loud, to the room and to nobody in
+  particular. Not a heading, and not a turn handed round. If the card still
+  needs translating into words while five people are looking at you, it has
+  failed.
 - **`id` comes from the filename**, not the body — the file's location is what
   every star is keyed on.
 - **`depth`** is `light` / `medium` / `deep`. Unstated means `medium`. The phone

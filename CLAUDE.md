@@ -57,14 +57,20 @@ ignores it will look fine in review and be wrong in use:
   one-handed. That is why the tone strip is at the foot of the page rather than
   under the header; `phone.spec.ts` asserts it sits below the halfway line and
   on screen.
-- **`opener` is a sentence you read aloud to a group**, never a subject heading
-  and never an interview question. "Travel" leaves the holder where they
-  started; "what do you remember about the first time we met?" leaves everyone
-  else at the table watching two people talk. The three tests an opener has to
-  pass are written out at the top of `scripts/seed.mts`.
-- **Follow-ups are visible, not behind a tap**, and most of them pass the
-  question ON rather than digging into the first answer. One question buys
-  thirty seconds; in a group, one question aimed at one person buys less.
+- **`opener` is a sentence you read aloud to the room** — never a subject
+  heading, never an interview question, and never a round. Three ways to get it
+  wrong, and only the first is obvious: "Travel" leaves the holder where they
+  started; "what do you remember about the first time we met?" leaves the rest
+  of the table watching two people talk; and "everyone go round, smallest wins"
+  appoints a host and hands every quiet person a turn they now have to take.
+  Writing for a group is NOT writing for a party. The card asks once, to the
+  air, and is then left alone — anyone can pick it up, anyone can let it pass.
+  The three tests are written out at the top of `scripts/seed.mts`.
+- **Follow-ups are visible, not behind a tap**, and they WIDEN the question
+  (*anyone else find that?*, *does it go the other way?*) rather than pressing
+  whoever answered or nominating who is next. One question buys thirty seconds;
+  in a group, a question aimed at one person buys less, and a question that goes
+  round the table has stopped being a conversation.
 - **44px minimum on anything tappable**, with two named exceptions. A miss costs
   more attention than the interaction was worth, because the holder is looking at
   people. The star and "Used it" are smaller because both are marks a second tap
