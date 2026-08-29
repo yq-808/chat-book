@@ -93,8 +93,7 @@ export function parsePack(raw: string, id: string): Pack {
   };
 }
 
-/** Validates one topic. Shared with the friends module, which stores the same
- *  shape inside a different file. */
+/** Validates one topic. */
 export function parseTopic(input: unknown, where: string): Topic {
   const topic = input as Partial<Topic>;
   if (!topic || typeof topic !== "object") throw new Error(`${where}: not an object`);
@@ -125,12 +124,11 @@ export function parseTopic(input: unknown, where: string): Topic {
 /** One pack's topics as cards, undecorated. */
 export const cardsOf = (pack: Pack): TopicCard[] =>
   pack.topics.map((topic) => ({
-    ref: refOf("pack", pack.id, topic.id),
+    ref: refOf(pack.id, topic.id),
     topic,
     sourceId: pack.id,
     sourceTitle: pack.title,
     sourceEmoji: pack.emoji,
-    personal: false,
     starred: false,
   }));
 
@@ -151,7 +149,7 @@ export async function shelfView(): Promise<ShelfView> {
     blurb: pack.blurb,
     emoji: pack.emoji,
     count: pack.topics.length,
-    starred: pack.topics.filter((t) => starred.has(refOf("pack", pack.id, t.id))).length,
+    starred: pack.topics.filter((t) => starred.has(refOf(pack.id, t.id))).length,
   }));
 
   return { packs: summaries, problems };

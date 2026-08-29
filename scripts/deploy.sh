@@ -11,8 +11,8 @@
 #
 # The image never contains the notebook: `.dockerignore` excludes `data/`, and
 # the running container reads it from the bucket instead. So code and content
-# ship on separate paths — use `--content` to also push the local packs and
-# people to the bucket.
+# ship on separate paths — use `--content` to also push the local packs to the
+# bucket.
 #
 # `--content` goes through `pnpm push`, not `gcloud storage cp`, so every file is
 # PARSED before it is uploaded. It borrows a token from the active gcloud
@@ -25,7 +25,7 @@
 #
 # Usage:
 #   scripts/deploy.sh                # local checks, then redeploy the service
-#   scripts/deploy.sh --content      # also push data/packs + data/friends to the bucket
+#   scripts/deploy.sh --content      # also push data/packs to the bucket
 #   scripts/deploy.sh --content-only # only push the content; no redeploy
 #   scripts/deploy.sh --skip-checks  # skip typecheck/test/build (faster, riskier)
 #

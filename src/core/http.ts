@@ -52,12 +52,11 @@ export async function readBody(req: IncomingMessage): Promise<unknown> {
 /**
  * Extensions the static handler will serve out of web/dist, with their types.
  *
- * Deliberately NOT `.html`. The build ships every page whatever the module set
- * is (one build serves every configuration), so serving HTML from here would
- * answer `/friends.html` with the page even when the friends module is switched
- * off — the module registry says 404, the file system says 200, and the file
- * system wins because it is asked last. Pages are served only through
- * `sendPage`, off the module page table.
+ * Deliberately NOT `.html`. One build serves every configuration, so serving
+ * HTML from here would let any file Vite happened to emit become a URL — the
+ * module registry says 404, the file system says 200, and the file system wins
+ * because it is asked last. Pages are served only through `sendPage`, off the
+ * module page table.
  */
 const CONTENT_TYPES: Record<string, string> = {
   ".js": "text/javascript; charset=utf-8",

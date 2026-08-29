@@ -46,7 +46,7 @@ export default defineConfig({
 
   webServer: {
     command: "node --import tsx/esm src/test/e2e/serve.ts",
-    url: `http://127.0.0.1:${PORT}/api/packs`,
+    url: `http://127.0.0.1:${PORT}/api/pick`,
     reuseExistingServer: false,
     stdout: "pipe",
     stderr: "pipe",

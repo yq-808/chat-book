@@ -48,10 +48,10 @@ test("a missing key is null, not a throw", async () => {
 test("lists by prefix, sorted, and nothing outside it", async () => {
   await store.put("packs/a.json", "{}");
   await store.put("packs/b.json", "{}");
-  await store.put("friends/sam.json", "{}");
+  await store.put("marks/index.json", "{}");
 
   const packs = await store.list("packs/");
-  assert.deepEqual(packs.includes("friends/sam.json"), false);
+  assert.deepEqual(packs.includes("marks/index.json"), false);
   assert.deepEqual(
     packs.filter((k) => k.endsWith(".json")).slice(0, 2),
     ["packs/a.json", "packs/b.json"]

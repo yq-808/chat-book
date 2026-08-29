@@ -1,11 +1,11 @@
 /**
  * What you have starred, and what you have already used.
  *
- * Cross-cutting rather than a module's own business: three modules render marks
- * (the shelf counts them, the friends list dates them, the picker weights on
- * them) and one writes them. Putting the store shape here means the `marks`
- * module is only an HTTP surface over it, and none of the other three has to
- * import that module to show a filled-in star.
+ * Cross-cutting rather than a module's own business: two modules render marks
+ * (the picker weights on them, `chat-book packs` counts them) and one writes
+ * them. Putting the store shape here means the `marks` module is only an HTTP
+ * surface over it, and neither of the other two has to import that module to
+ * show a filled-in star.
  *
  * ## Why one object rather than one per mark
  *

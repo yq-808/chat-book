@@ -3,38 +3,30 @@ import { test } from "node:test";
 import { isSafeId, parseRef, refOf } from "./refs.js";
 
 test("round-trips a reference", () => {
-  const ref = refOf("pack", "warm-ups", "coffee-order");
+  const ref = refOf("warm-ups", "coffee-order");
   assert.equal(ref, "pack:warm-ups/coffee-order");
-  assert.deepEqual(parseRef(ref), {
-    kind: "pack",
-    sourceId: "warm-ups",
-    topicId: "coffee-order",
-  });
+  assert.deepEqual(parseRef(ref), { sourceId: "warm-ups", topicId: "coffee-order" });
 });
 
 test("a topic id containing a slash survives the round trip", () => {
   // The case the naive `split('/')` gets wrong. Nothing forbids a slash in a
   // topic id, and splitting on the LAST one silently mis-keys the mark — which
   // shows up as a star that will not stick, with no error anywhere.
-  const ref = refOf("friend", "sam", "2019/the-flat");
-  assert.deepEqual(parseRef(ref), {
-    kind: "friend",
-    sourceId: "sam",
-    topicId: "2019/the-flat",
-  });
+  const ref = refOf("memory-lane", "2019/the-flat");
+  assert.deepEqual(parseRef(ref), { sourceId: "memory-lane", topicId: "2019/the-flat" });
 });
 
 test("rejects what is not a reference, rather than throwing", () => {
-  // These arrive from query strings and from a marks file an older build wrote,
-  // so a throw here would be a 500 on a page that should simply ignore them.
-  for (const bad of ["", "pack", "pack:", "pack:sam", "nope:sam/x", "pack:/x", "pack:sam/"]) {
+  // These arrive from query strings and from a marks file an older build wrote
+  // — including `friend:` refs, from back when there were per-person lists. A
+  // throw here would be a 500 on a request that should simply ignore them.
+  for (const bad of ["", "pack", "pack:", "pack:sam", "friend:sam/x", "pack:/x", "pack:sam/"]) {
     assert.equal(parseRef(bad), null, bad);
   }
 });
 
 test("isSafeId admits ids and refuses traversal", () => {
   assert.equal(isSafeId("warm-ups"), true);
-  assert.equal(isSafeId("sam"), true);
   assert.equal(isSafeId("a1-b2"), true);
 
   // Each of these would otherwise become part of a storage key.

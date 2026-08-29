@@ -1,5 +1,5 @@
 /**
- * The front door: one topic, and a thumb.
+ * The whole app: one topic, and a thumb.
  *
  * The design rule this page is written to — you are in a conversation that has
  * gone quiet, and every extra second spent on the phone is a second of the
@@ -9,23 +9,23 @@
  * ## Why it is a feed and not a form
  *
  * There used to be a strip of scope controls up here — who you are with, which
- * pack, how deep — and under the card, a bottom bar and a pair of Back/Next
- * buttons. All of it is gone. The controls were decisions to make BEFORE the app
- * did the thing it exists to do; the bar was four destinations on a screen with
- * one job; the buttons were the gesture written out longhand.
+ * pack, how deep — and under the card, a bottom bar, a pair of Back/Next buttons
+ * and a link out to four other pages. All of it is gone. The controls were
+ * decisions to make BEFORE the app did the thing it exists to do; the bar and
+ * the link were destinations on a screen with one job; the buttons were the
+ * gesture written out longhand.
  *
  * What is left is a card, a swipe, and a single two-way dimension, because "do I
  * want this light or do I want this real" is the only question anyone can answer
- * in two seconds. The rest of the app is one link at the foot of the page, which
- * is where you go looking for it: after the conversation, not during it.
+ * in two seconds.
  *
  * ## The deck
  *
- * Cards already dealt are KEPT, so Back is instant and needs no request. That is
- * what makes the gesture feel like a feed rather than a re-roll: swiping down
- * has to return the card you just had, not another draw that happens to be
- * nearby. `at` is where in the deck you are looking; Next walks forward through
- * what is already there and only fetches when it reaches the end.
+ * Cards already dealt are KEPT, so going back is instant and needs no request.
+ * That is what makes the gesture feel like a feed rather than a re-roll: swiping
+ * down has to return the card you just had, not another draw that happens to be
+ * nearby. `at` is where in the deck you are looking; forward walks through what
+ * is already there and only fetches when it reaches the end.
  */
 
 import { useCallback, useEffect, useRef, useState, type TouchEvent } from "react";
@@ -39,10 +39,32 @@ import "./Pick.css";
  *  server reshuffles anyway. */
 const MEMORY = 40;
 
-/** How far a thumb has to travel before a drag counts as a swipe. Below this it
- *  is a tap that wandered, and turning those into card changes makes the page
- *  feel like it is reacting to things you did not do. */
+/** How far the thumb has to have travelled, when it LIFTS, for the drag to
+ *  count as a swipe. Below this it is a tap that wandered, and turning those
+ *  into card changes makes the page feel like it is reacting to things you did
+ *  not do. */
 const SWIPE_PX = 48;
+
+/** How far a drag has to go before it is committed to an axis. Under this it is
+ *  still ambiguous, and guessing early is what makes a sideways flick on the
+ *  tone strip throw the card away. */
+const AXIS_PX = 8;
+
+/** How much of a drag survives when there is nothing behind you. Not zero: a
+ *  gesture that does nothing at all reads as a dead screen, and this reads as
+ *  the end of the deck. */
+const RUBBER = 0.28;
+
+/** The card leaving, the card arriving, and the card falling back when the drag
+ *  was too small to count. */
+const EXIT_MS = 170;
+const ENTER_MS = 240;
+const SPRING_MS = 220;
+/** How far below (or above) its resting place the next card starts. */
+const ENTER_PX = 90;
+
+const reducedMotion = (): boolean =>
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /**
  * The one dimension.
@@ -134,10 +156,117 @@ export default function Pick() {
     setDeck((current) => ({ ...current, at: Math.max(0, current.at - 1) }));
   }, []);
 
-  // The laptop's version of the same two gestures.
+  /* ---------------------------------------------------------------------- *
+   * The motion.
+   *
+   * The card is moved by hand rather than by a CSS class, because for most of
+   * the gesture its position is a continuous function of where the thumb is —
+   * something no class can express. React never writes `style` on this element,
+   * so what is set here survives a re-render.
+   * ---------------------------------------------------------------------- */
+
+  const cardRef = useRef<HTMLDivElement>(null);
+
+  /** Put the card at `y`, fading as it goes. `ms` of 0 means "now". */
+  const place = useCallback((y: number, opacity: number, ms: number) => {
+    const el = cardRef.current;
+    if (!el) return;
+    el.style.transition =
+      ms > 0
+        ? `transform ${ms}ms cubic-bezier(0.22, 0.61, 0.36, 1), opacity ${ms}ms ease`
+        : "none";
+    el.style.transform = y === 0 ? "" : `translate3d(0, ${y}px, 0)`;
+    el.style.opacity = String(opacity);
+  }, []);
+
+  /** How much a card fades on its way out of the way. Never to nothing while it
+   *  is still under the thumb — a card you are holding must stay readable. */
+  const fade = (y: number): number => 1 - Math.min(Math.abs(y) / 420, 0.45);
+
+  /** Back to the middle: the drag was too small, or there was nothing behind. */
+  const settle = useCallback(() => place(0, 1, SPRING_MS), [place]);
+
+  /** The new card arriving, from the side the old one left towards. */
+  const enter = useCallback(
+    (dir: 1 | -1) => {
+      if (reducedMotion()) {
+        place(0, 1, 0);
+        return;
+      }
+      place(dir === 1 ? ENTER_PX : -ENTER_PX, 0, 0);
+      // Two frames: the first commits the starting position with no transition,
+      // the second animates away from it. One frame is not reliably enough for
+      // the browser to have taken the first as a starting value.
+      requestAnimationFrame(() => requestAnimationFrame(() => place(0, 1, ENTER_MS)));
+    },
+    [place]
+  );
+
+  /**
+   * Where the deck is on screen, and what it is doing.
+   *
+   * `shown` is the position the card in the DOM belongs to, so the effect below
+   * can tell a real move from a re-render. `pending` is the direction of a move
+   * that has been started but not landed — a forward at the end of the deck has
+   * to wait for the server — and `busy` locks the gesture out while it does.
+   */
+  const shown = useRef(-1);
+  const pending = useRef<1 | -1 | null>(null);
+  const busy = useRef(false);
+  const timer = useRef<number | undefined>(undefined);
+
+  /**
+   * Commit the swipe: throw the card the way it was going, and only then move.
+   *
+   * The move happens after the animation rather than with it, because the card
+   * that replaces this one may not exist yet — the deck's last card has to be
+   * fetched. Leaving the gap here means the new card arrives to an empty stage
+   * instead of cutting across the old one halfway out.
+   */
+  const commit = useCallback(
+    (dir: 1 | -1) => {
+      if (busy.current) return;
+      busy.current = true;
+      pending.current = dir;
+
+      const distance = (cardRef.current?.offsetHeight ?? 320) + 60;
+      const ms = reducedMotion() ? 0 : EXIT_MS;
+      place(dir === 1 ? -distance : distance, 0, ms);
+
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => {
+        if (dir === 1) forward();
+        else back();
+      }, ms);
+    },
+    [place, forward, back]
+  );
+
+  // The one place the animation and the state meet. A change of position is a
+  // card that has actually landed, so it comes in; a pending move that did NOT
+  // land (the draw failed) puts the card back rather than leaving the page bare.
+  useEffect(() => {
+    if (deck.at !== shown.current) {
+      shown.current = deck.at;
+      const dir = pending.current ?? 1;
+      pending.current = null;
+      busy.current = false;
+      enter(dir);
+    } else if (pending.current !== null && !waiting) {
+      pending.current = null;
+      busy.current = false;
+      settle();
+    }
+  }, [deck, waiting, enter, settle]);
+
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  // The laptop's version of the same two gestures. No exit animation: there was
+  // no thumb throwing the card anywhere, so the new one simply arrives.
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (event.target instanceof HTMLInputElement) return;
+      if (busy.current) return;
       if (event.key === " " || event.key === "ArrowDown" || event.key === "ArrowRight") {
         event.preventDefault();
         forward();
@@ -153,46 +282,66 @@ export default function Pick() {
   /**
    * The swipe.
    *
-   * Decided during `touchmove` and fired the moment the threshold is crossed,
-   * rather than measured at `touchend`. Two reasons, and the first is why the
-   * first version of this did not work on a phone at all:
+   * The card follows the thumb for the whole drag and is only dealt with when
+   * the thumb LIFTS: past the threshold it carries on the way it was going,
+   * short of it it falls back. That is the difference between moving something
+   * and pressing a button, and it is worth the bookkeeping.
    *
-   *  1. **iOS does not always send a `touchend`.** The moment Safari decides a
-   *     drag belongs to the page rather than the app it sends `touchcancel`
-   *     instead, and a handler that waits for `touchend` simply never runs.
-   *     `touch-action: pan-x` on the page (see `Pick.css`) is the other half of
-   *     that fix: it stops Safari claiming a vertical drag in the first place.
-   *  2. The card changing under the finger — rather than after it lifts — is
-   *     what makes the gesture feel like the app is being moved rather than
-   *     asked. That is the whole difference between this and a button.
+   * Two things here are not optional on a real phone:
    *
-   * `fired` locks the rest of the gesture out, so one long drag is one card.
+   *  1. **`touch-action: pan-x` on the page** (see `Pick.css`). The moment
+   *     Safari decides a vertical drag belongs to the page it takes the gesture
+   *     and sends `touchcancel`, and everything below simply never runs. The
+   *     first version of this shipped without it and was dead in the hand while
+   *     working perfectly in every desktop browser.
+   *  2. **`touchcancel` is handled exactly like `touchend`.** It is not an
+   *     error path — it is how a gesture ends when something else claims it, and
+   *     dropping it would leave the card stranded wherever the thumb was.
+   *
+   * The axis is decided once, after `AXIS_PX` of travel, and never revisited: a
+   * drag that starts sideways belongs to the browser for its whole life, or a
+   * scroll along the tone strip would end up throwing the card away.
    */
-  const touch = useRef<{ x: number; y: number; fired: boolean } | null>(null);
+  const touch = useRef<{ x: number; y: number; dy: number; axis: "x" | "y" | null } | null>(
+    null
+  );
 
   function onTouchStart(event: TouchEvent) {
+    if (busy.current) return;
     const point = event.changedTouches[0];
-    touch.current = { x: point.clientX, y: point.clientY, fired: false };
+    touch.current = { x: point.clientX, y: point.clientY, dy: 0, axis: null };
   }
 
   function onTouchMove(event: TouchEvent) {
     const start = touch.current;
-    if (!start || start.fired) return;
+    if (!start) return;
 
     const point = event.changedTouches[0];
-    const dy = point.clientY - start.y;
     const dx = point.clientX - start.x;
-    // Comfortably vertical, or it was a sideways drag across the tone strip.
-    if (Math.abs(dy) < SWIPE_PX || Math.abs(dy) < Math.abs(dx) * 1.5) return;
+    const dy = point.clientY - start.y;
 
-    start.fired = true;
-    if (dy < 0) forward();
-    else back();
+    if (start.axis === null) {
+      if (Math.abs(dx) < AXIS_PX && Math.abs(dy) < AXIS_PX) return;
+      start.axis = Math.abs(dy) > Math.abs(dx) ? "y" : "x";
+    }
+    if (start.axis === "x") return;
+
+    // Dragging down at the front of the deck: there is nothing behind you, so
+    // the card resists rather than promising a move that cannot happen.
+    const offset = dy > 0 && deck.at <= 0 ? dy * RUBBER : dy;
+    start.dy = offset;
+    place(offset, fade(offset), 0);
   }
 
-  /** `touchcancel` matters as much as `touchend` here — see above. */
+  /** `touchcancel` arrives here too — see the note above. */
   function onTouchEnd() {
+    const start = touch.current;
     touch.current = null;
+    if (!start || start.axis !== "y") return;
+
+    if (start.dy <= -SWIPE_PX) commit(1);
+    else if (start.dy >= SWIPE_PX && deck.at > 0) commit(-1);
+    else if (start.dy !== 0) settle();
   }
 
   /** Change the tone, and start the deck again under it. */
@@ -201,6 +350,10 @@ export default function Pick() {
     // is reachable from two buttons without a third that says nothing.
     const chosen = tone === next ? null : next;
     setTone(chosen);
+    // The deck is about to be replaced, so the card on screen is leaving whether
+    // it is animated or not; this just stops it from being left mid-drag.
+    settle();
+    shown.current = -1;
     void deal({ tone: chosen ?? undefined }, true);
   }
 
@@ -234,51 +387,45 @@ export default function Pick() {
     >
       <PageHeader sub="something to talk about" />
 
-      {/*
-        No bottom bar on this page, and no Back/Next either.
-        The bar is four destinations for a screen that has one job, and the two
-        buttons were the gesture written out longhand — both were chrome around
-        a card that is meant to be the whole of it. The notebook, the people and
-        the stars are one link away at the foot of the page, which is where you
-        go looking for them: after the conversation, not during it.
-      */}
-
       {error ? <div className="err">{error}</div> : null}
 
       <div className={`pick-card${waiting ? " waiting" : ""}`}>
-        {view?.card ? (
-          <TopicCard
-            card={view.card}
-            big
-            showUsed
-            key={view.card.ref}
-            onStar={(ref, starred) => patchCard(ref, { starred })}
-            onUsed={(ref, used) =>
-              patchCard(ref, {
-                usedAt: used ? new Date().toISOString().slice(0, 10) : undefined,
-              })
-            }
-          />
-        ) : view && !waiting ? (
-          <div className="empty">
-            Nothing to deal here.
-            <br />
-            {tone ? (
-              <>
-                Try{" "}
-                <button type="button" className="ghost" onClick={() => chooseTone(tone)}>
-                  either kind
-                </button>
-                .
-              </>
-            ) : (
-              <>
-                The notebook is empty — seed it with <code>pnpm seed</code>, then{" "}
-                <code>pnpm push</code>.
-              </>
-            )}
-          </div>
-        ) : null}
+        {/* The element the gesture moves. Separate from `.pick-card`, which is
+            the fixed stage it moves within — the stage must not move, or the
+            layout below it would shift with every drag. */}
+        <div className="deal" ref={cardRef}>
+          {view?.card ? (
+            <TopicCard
+              card={view.card}
+              key={view.card.ref}
+              onStar={(ref, starred) => patchCard(ref, { starred })}
+              onUsed={(ref, used) =>
+                patchCard(ref, {
+                  usedAt: used ? new Date().toISOString().slice(0, 10) : undefined,
+                })
+              }
+            />
+          ) : view && !waiting ? (
+            <div className="empty">
+              Nothing to deal here.
+              <br />
+              {tone ? (
+                <>
+                  Try{" "}
+                  <button type="button" className="ghost" onClick={() => chooseTone(tone)}>
+                    either kind
+                  </button>
+                  .
+                </>
+              ) : (
+                <>
+                  The notebook is empty — seed it with <code>pnpm seed</code>, then{" "}
+                  <code>pnpm push</code>.
+                </>
+              )}
+            </div>
+          ) : null}
+        </div>
       </div>
 
       {/* Both are rendered and CSS shows one, because which is TRUE depends on
@@ -310,16 +457,13 @@ export default function Pick() {
       </div>
 
       {view ? (
-        <div className="pick-count">
-          {/* Kept, and it earns its line more than it used to: a tone silently
-              halves the pool, and this is the only thing on screen that says
-              whether you are looking at the whole notebook or a slice of it. */}
-          <span>
-            {view.pool} to choose from
-            {view.resting > 0 ? ` · ${view.resting} resting` : ""}
-          </span>
-          <a href="/notebook">Browse the notebook →</a>
-        </div>
+        // Kept, and it earns its line: a tone silently halves the pool, and this
+        // is the only thing on screen that says whether you are looking at the
+        // whole notebook or a slice of it.
+        <p className="pick-count">
+          {view.pool} to choose from
+          {view.resting > 0 ? ` · ${view.resting} resting` : ""}
+        </p>
       ) : null}
     </div>
   );

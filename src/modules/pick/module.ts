@@ -1,5 +1,5 @@
 /**
- * The picker — and the app's front door.
+ * The picker — and the whole of the app's web surface.
  *
  * It owns `/` deliberately. The moment this exists for is one where you have
  * already stopped listening to your own conversation to get your phone out, and
@@ -25,11 +25,7 @@ export const pickModule: ModuleDef = {
   id: "pick",
   title: "Pick",
 
-  // `/` and `/pick` are the same page. The alias exists so the nav has a
-  // canonical href to mark active, without `/` and `/pick` looking like two
-  // different places.
-  pages: [{ paths: ["/", "/pick"], file: "index.html" }],
-  nav: [{ label: "Pick", href: "/", page: "pick", icon: "🎲" }],
+  pages: [{ paths: ["/"], file: "index.html" }],
 
   routes: [
     {
@@ -41,10 +37,7 @@ export const pickModule: ModuleDef = {
 
         const view = await draw(
           modules,
-          {
-            friend: params.get("friend") ?? undefined,
-            pack: params.get("pack") ?? undefined,
-          },
+          { pack: params.get("pack") ?? undefined },
           {
             exclude: (params.get("exclude") ?? "")
               .split(",")
@@ -57,8 +50,8 @@ export const pickModule: ModuleDef = {
         );
 
         // 200 with a null card, not 404. "There is nothing here" is a state the
-        // page renders (with a link to the shelf), not an error — and an empty
-        // notebook on first run is the most likely way to meet it.
+        // page renders, not an error — and an empty notebook on first run is the
+        // most likely way to meet it.
         sendJson(res, 200, view);
       },
     },
@@ -67,8 +60,7 @@ export const pickModule: ModuleDef = {
   commands: [
     {
       name: "pick",
-      summary:
-        "deal one topic (--friend <id>, --pack <id>, --tone fun|real, --depth light|medium|deep)",
+      summary: "deal one topic (--pack <id>, --tone fun|real, --depth light|medium|deep)",
       async run({ args }) {
         // The CLI builds its own module list rather than receiving one: commands
         // run outside the server, where there is no route context to carry it.
@@ -77,10 +69,7 @@ export const pickModule: ModuleDef = {
 
         const view = await draw(
           enabledModules(ALL_MODULES),
-          {
-            friend: typeof args.friend === "string" ? args.friend : undefined,
-            pack: typeof args.pack === "string" ? args.pack : undefined,
-          },
+          { pack: typeof args.pack === "string" ? args.pack : undefined },
           {
             depth: asDepth(typeof args.depth === "string" ? args.depth : null),
             tone: asTone(typeof args.tone === "string" ? args.tone : null),

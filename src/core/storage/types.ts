@@ -3,9 +3,9 @@
  *
  * Object storage is the lowest common denominator between a local filesystem
  * and a cloud bucket: a flat namespace of keys holding opaque blobs. Everything
- * the notebook needs — read a pack, list the friends, save which topics are
- * starred — reduces to put / get / list over string keys, so that is all this
- * interface exposes.
+ * the notebook needs — read a pack, list them, save which topics are starred —
+ * reduces to put / get / list over string keys, so that is all this interface
+ * exposes.
  *
  * Keys use `/` as a separator (`packs/warmups.json`). Drivers translate that to
  * whatever their backend wants: nested directories on disk, object names in S3.

@@ -12,7 +12,7 @@ import { expect, test, type Page } from "@playwright/test";
 /** The opener currently on screen. Every fixture opener starts with FIXTURE, so
  *  a card sourced from anywhere else fails rather than passing quietly. */
 async function opener(page: Page): Promise<string> {
-  const text = await page.locator(".topic.big .opener").innerText();
+  const text = await page.locator(".topic .opener").innerText();
   expect(text).toContain("FIXTURE");
   return text;
 }
@@ -21,10 +21,12 @@ async function opener(page: Page): Promise<string> {
  * Move through the deck.
  *
  * The keyboard, not a button: there are no Back/Next buttons any more, and
- * Playwright cannot express a swipe. These press the same `forward`/`back` the
- * gesture calls, so everything below this line — the deck, the marks, the tone —
- * is tested exactly as a thumb drives it. What they do NOT cover is the gesture
- * itself, which is the one part of this page a spec here cannot reach.
+ * Playwright cannot express a drag that a real thumb would recognise. These
+ * press the same `forward`/`back` the gesture ends in, so everything below this
+ * line — the deck, the marks, the tone — is tested exactly as a thumb drives it.
+ * What they do NOT cover is the gesture itself: the card following the finger,
+ * the threshold when it lifts, the card that flies out and the one that arrives.
+ * That part has to be checked on a phone.
  */
 const next = (page: Page) => page.keyboard.press("ArrowDown");
 const back = (page: Page) => page.keyboard.press("ArrowUp");
@@ -32,16 +34,29 @@ const back = (page: Page) => page.keyboard.press("ArrowUp");
 /** The card is dealt on load; the deck's position is not on screen anywhere, so
  *  "is there anything behind me" is asked by going back and seeing if it moved. */
 async function atFirstCard(page: Page): Promise<boolean> {
-  const before = await page.locator(".topic.big .opener").innerText();
+  const before = await page.locator(".topic .opener").innerText();
   await back(page);
-  return (await page.locator(".topic.big .opener").innerText()) === before;
+  return (await page.locator(".topic .opener").innerText()) === before;
+}
+
+/**
+ * Forward, and wait for the card to have actually changed.
+ *
+ * At the end of the deck, forward is a REQUEST — the key press returns long
+ * before the new card lands. Anything that then asks where the deck is has to
+ * wait for it, or it reads the old card and concludes it never moved.
+ */
+async function nextLanded(page: Page): Promise<void> {
+  const before = await page.locator(".topic .opener").innerText();
+  await next(page);
+  await expect(page.locator(".topic .opener")).not.toHaveText(before);
 }
 
 test("opening the app deals a card, with no interaction at all", async ({ page }) => {
   // The single most important behaviour in the product. A landing screen, a
   // "start" button or an empty state on arrival would each defeat the point.
   await page.goto("/");
-  await expect(page.locator(".topic.big .opener")).toBeVisible();
+  await expect(page.locator(".topic .opener")).toBeVisible();
   await opener(page);
 });
 
@@ -49,17 +64,17 @@ test("the follow-ups are on screen with the opener, not behind a tap", async ({ 
   await page.goto("/");
   // Two fixture topics carry follow-ups in a pool of six; deal until one comes up.
   for (let i = 0; i < 25; i++) {
-    if ((await page.locator(".topic.big .next li").count()) > 0) break;
+    if ((await page.locator(".topic .next li").count()) > 0) break;
     await next(page);
   }
-  await expect(page.locator(".topic.big .next li").first()).toBeVisible();
+  await expect(page.locator(".topic .next li").first()).toBeVisible();
 });
 
 test("moving forward deals a different topic", async ({ page }) => {
   await page.goto("/");
   const first = await opener(page);
   await next(page);
-  await expect(page.locator(".topic.big .opener")).not.toHaveText(first);
+  await expect(page.locator(".topic .opener")).not.toHaveText(first);
 });
 
 test("going back returns the card you just had, not another draw", async ({ page }) => {
@@ -73,24 +88,24 @@ test("going back returns the card you just had, not another draw", async ({ page
   expect(second).not.toBe(first);
 
   await back(page);
-  await expect(page.locator(".topic.big .opener")).toHaveText(first);
+  await expect(page.locator(".topic .opener")).toHaveText(first);
 
   // And forward again walks the deck rather than dealing over the top of it.
   await next(page);
-  await expect(page.locator(".topic.big .opener")).toHaveText(second);
+  await expect(page.locator(".topic .opener")).toHaveText(second);
 });
 
 test("going back from the first card stays on it rather than dealing", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".topic.big .opener")).toBeVisible();
+  await expect(page.locator(".topic .opener")).toBeVisible();
   expect(await atFirstCard(page)).toBe(true);
-  await next(page);
+  await nextLanded(page);
   expect(await atFirstCard(page)).toBe(false);
 });
 
 test("the picker is a card, a swipe and one dimension — and nothing else", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".topic.big .opener")).toBeVisible();
+  await expect(page.locator(".topic .opener")).toBeVisible();
 
   // Two tone buttons, and the two marks on the card itself. No Back/Next, no
   // bottom bar, no scope controls: every one of those was chrome around a card
@@ -98,14 +113,16 @@ test("the picker is a card, a swipe and one dimension — and nothing else", asy
   await expect(page.locator(".strip button")).toHaveCount(2);
   await expect(page.locator(".pick-actions")).toHaveCount(0);
   await expect(page.locator("nav.bar")).toHaveCount(0);
-  // The rest of the app is one link away, at the foot of the page.
-  await expect(page.locator(".pick-count a")).toHaveAttribute("href", "/notebook");
+  // And nowhere else to go. The shelf, the people and the starred list were all
+  // one link from here; the link went with the pages, and this is what stops it
+  // growing back one destination at a time.
+  await expect(page.locator("a")).toHaveCount(0);
 });
 
 test("a tone narrows the pool, and the two tones cover the whole shelf", async ({ page }) => {
   // Six shared topics across three fixture packs: three light, two medium, one
   // deep. Nobody is scoped, so the personal topics are correctly absent — the
-  // picker is the shared shelf now, and `pnpm pick --friend` is the other half.
+  // picker draws from the whole shelf; only `pnpm pick --pack` narrows it.
   await page.goto("/");
   await expect(page.locator(".pick-count")).toContainText("6 to choose from");
 
@@ -127,16 +144,21 @@ test("tapping the tone you are already on clears it", async ({ page }) => {
   await expect(fun).toHaveAttribute("aria-pressed", "true");
   await fun.click();
   await expect(fun).toHaveAttribute("aria-pressed", "false");
-  await expect(page.locator(".topic.big .opener")).toBeVisible();
+  await expect(page.locator(".topic .opener")).toBeVisible();
 });
 
 test("changing the tone starts the deck again", async ({ page }) => {
-  // The cards behind you were drawn under a question you are no longer asking.
+  // The cards behind you were drawn under a question you are no longer asking,
+  // so the deck is thrown away rather than added to: after the tone changes you
+  // are at the FRONT of a new deck, with nothing behind you.
   await page.goto("/");
-  await next(page);
-  await expect(page.getByRole("button", { name: "Back", exact: true })).toBeEnabled();
+  await expect(page.locator(".topic .opener")).toBeVisible();
+  await nextLanded(page);
+  expect(await atFirstCard(page)).toBe(false);
+
   await page.getByRole("button", { name: "Real", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Back", exact: true })).toBeDisabled();
+  await expect(page.locator(".pick-count")).toContainText("3 to choose from");
+  expect(await atFirstCard(page)).toBe(true);
 });
 
 test("a star tapped on the picker survives going back to the card", async ({ page }) => {
@@ -149,7 +171,7 @@ test("a star tapped on the picker survives going back to the card", async ({ pag
   // otherwise swiping back shows an empty star, and the next tap silently
   // un-stars what you starred.
   await page.goto("/");
-  const star = page.locator(".topic.big .star-btn");
+  const star = page.locator(".topic .star-btn");
 
   if ((await star.getAttribute("aria-pressed")) === "false") {
     // The star fills optimistically, so waiting for the response — not the
@@ -162,9 +184,13 @@ test("a star tapped on the picker survives going back to the card", async ({ pag
   }
   await expect(star).toHaveAttribute("aria-pressed", "true");
 
-  await next(page);
+  // `nextLanded`, not `next`: at the end of the deck forward is a request, and
+  // going back before it lands leaves the deck to arrive a moment later on a
+  // DIFFERENT card — whose star is correctly empty, and whose empty star reads
+  // exactly like the bug this test is here to catch.
+  await nextLanded(page);
   await back(page);
-  await expect(page.locator(".topic.big .star-btn")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".topic .star-btn")).toHaveAttribute("aria-pressed", "true");
 
   // No reload check here any more: with no scope control, a reload deals a
   // random card out of six rather than the one that was starred. That the mark

@@ -87,7 +87,7 @@ export function checkBasicAuth(header: string | undefined): boolean {
 /**
  * Guards against deploying an open notebook. On Cloud Run (`K_SERVICE` set)
  * either IAP or a password must be in force; refuse to start with neither
- * rather than publishing your friends list.
+ * rather than publishing a notebook that records what you have said to whom.
  */
 export function assertServerSecure(): void {
   if (process.env.K_SERVICE && !iapEnabled() && !appCredentials()) {

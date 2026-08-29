@@ -25,8 +25,8 @@ import { fileURLToPath } from "node:url";
 
 const FIXTURES = fileURLToPath(new URL("./__fixtures__", import.meta.url));
 
-/** The fixture directories, which are also the store's prefixes. */
-const PREFIXES = ["packs", "friends"];
+/** The fixture directory, which is also the store's one content prefix. */
+const PREFIXES = ["packs"];
 
 /**
  * Credentials that would send a read to a bucket instead of the temp store.

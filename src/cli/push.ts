@@ -24,8 +24,8 @@ import { fileURLToPath } from "node:url";
 
 const PROJECT_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-/** Prefixes that are content, authored locally and pushed up. */
-const CONTENT_PREFIXES = ["packs/", "friends/"];
+/** The prefix that is content, authored locally and pushed up. */
+const CONTENT_PREFIX = "packs/";
 
 export interface PushOptions {
   dryRun?: boolean;
@@ -51,27 +51,25 @@ export async function pushToBucket({ dryRun = false }: PushOptions = {}): Promis
   console.log(`\n  ${dryRun ? "Would push" : "Pushing"} data/ -> ${storeLabel()}\n`);
 
   let pushed = 0;
-  for (const prefix of CONTENT_PREFIXES) {
-    const keys = (await local.list(prefix)).filter((k) => k.endsWith(".json"));
-    for (const key of keys) {
-      const body = await local.get(key);
-      if (body === null) continue;
-      // Parse before uploading. A file with a stray trailing comma renders as a
-      // missing pack in production, and finding that out from a phone in a pub
-      // is the worst possible time.
-      try {
-        JSON.parse(body);
-      } catch (error) {
-        throw new Error(`${key} is not valid JSON — ${(error as Error).message}`);
-      }
-      console.log(`    ${dryRun ? "·" : "↑"} ${key}  (${body.length} bytes)`);
-      if (!dryRun) await remote.put(key, body);
-      pushed++;
+  const keys = (await local.list(CONTENT_PREFIX)).filter((k) => k.endsWith(".json"));
+  for (const key of keys) {
+    const body = await local.get(key);
+    if (body === null) continue;
+    // Parse before uploading. A file with a stray trailing comma renders as a
+    // missing pack in production, and finding that out from a phone in a pub
+    // is the worst possible time.
+    try {
+      JSON.parse(body);
+    } catch (error) {
+      throw new Error(`${key} is not valid JSON — ${(error as Error).message}`);
     }
+    console.log(`    ${dryRun ? "·" : "↑"} ${key}  (${body.length} bytes)`);
+    if (!dryRun) await remote.put(key, body);
+    pushed++;
   }
 
   if (pushed === 0) {
-    console.log("    (nothing under packs/ or friends/ — run `pnpm seed` first)");
+    console.log("    (nothing under packs/ — run `pnpm seed` first)");
   }
   console.log(
     `\n  ${dryRun ? "Would push" : "Pushed"} ${pushed} file(s).` +

@@ -13,7 +13,6 @@
     "seed": "node --import tsx/esm scripts/seed.mts",
     "pick": "node --env-file-if-exists=.env --import tsx/esm src/index.ts pick",
     "packs": "node --env-file-if-exists=.env --import tsx/esm src/index.ts packs",
-    "friends": "node --env-file-if-exists=.env --import tsx/esm src/index.ts friends",
     "push": "node --env-file-if-exists=.env --import tsx/esm src/index.ts push",
     "build": "tsc && vite build",
     "build:server": "tsc",

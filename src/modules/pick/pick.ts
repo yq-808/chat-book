@@ -1,34 +1,31 @@
 /**
  * Dealing one topic.
  *
- * This is the whole product in one function. Everything else — the shelf, the
- * people, the marks — exists so that this can hand you a sentence you would
- * actually say, in the two seconds before a silence becomes a Silence.
+ * This is the whole product in one function. Everything else — the packs, the
+ * marks — exists so that this can hand you a sentence a whole table would
+ * actually answer, in the two seconds before a silence becomes a Silence.
  *
  * ## Why it is weighted rather than random
  *
- * Uniform random over a few hundred topics fails in three specific ways, and all
- * three were worth code:
+ * Uniform random over a few hundred topics fails in two specific ways, and both
+ * were worth code:
  *
- *  1. It repeats. Offering the same question to the same person a fortnight
+ *  1. It repeats. Offering the same question to the same people a fortnight
  *     apart is worse than offering nothing, so anything marked used goes to
  *     sleep for {@link COOLDOWN_DAYS}.
  *  2. It ignores what you know works. A starred topic is one you have already
  *     judged good; it should come up more, not the same amount.
- *  3. It buries the personal ones. Six hundred shared topics and eleven written
- *     for the person in front of you means the eleven never surface, and those
- *     eleven are the reason this is a notebook rather than a card deck.
  *
  * The weights are multipliers rather than a sort, because a sort is a queue: it
  * would hand out the same highest-scoring topic every time until you used it.
  *
  * ## Why the cooldown is a weight and not a filter
  *
- * A hard filter empties a small notebook. Someone who has used all eleven of a
- * friend's topics this month would get "nothing to say" — which is precisely the
- * state the app exists to prevent. {@link RESTING_WEIGHT} makes a rested topic
- * twenty times less likely instead of impossible, so a thin pool degrades to
- * "you have seen this before" rather than to a blank card.
+ * A hard filter empties a small notebook. Someone who has used most of a thin
+ * pack this month would get "nothing to say" — which is precisely the state the
+ * app exists to prevent. {@link RESTING_WEIGHT} makes a rested topic twenty
+ * times less likely instead of impossible, so a thin pool degrades to "you have
+ * seen this before" rather than to a blank card.
  */
 
 import type { ModuleDef, TopicScope } from "../../core/modules.js";
@@ -62,9 +59,8 @@ export const TONES: Record<Tone, Depth[]> = {
 export const asTone = (value: string | null | undefined): Tone | undefined =>
   value === "fun" || value === "real" ? value : undefined;
 
-/** Relative weights. Multiplied, so a starred personal topic is 6x a plain one. */
+/** Relative weights. Multiplied together. */
 const STARRED_WEIGHT = 3;
-const PERSONAL_WEIGHT = 2;
 /** A recently-used topic's weight. Not zero — see the note above. */
 const RESTING_WEIGHT = 0.05;
 
@@ -83,12 +79,12 @@ export interface DrawOptions {
 }
 
 /**
- * Asks every enabled module what it has for this scope, then deals one.
+ * Asks every enabled module what it has, then deals one.
  *
- * The intersection in the middle is the whole of the cross-module protocol: any
- * module that owns the scope may narrow the shared packs (`scopePacks`), and
- * personal cards are never narrowed because the module that supplied them is by
- * definition the one that owns the scope.
+ * The pool is gathered rather than read: a module that is switched off simply
+ * does not answer, and there is no branch anywhere that knows a particular one
+ * exists. Today only the notebook contributes, and this is still the shape,
+ * because the alternative is `draw` importing the module it draws from.
  */
 export async function draw(
   modules: ModuleDef[],
@@ -98,47 +94,24 @@ export async function draw(
   const pools = await Promise.all(
     modules.filter((m) => m.topics).map((m) => m.topics!(scope))
   );
+  const all = pools.flatMap((pool) => pool.cards);
 
-  // Undefined stays undefined — "nobody had an opinion, so use everything".
-  const endorsed = pools.some((p) => p.scopePacks)
-    ? new Set(pools.flatMap((p) => p.scopePacks ?? []))
-    : null;
-
-  const scopeLabel = pools.find((p) => p.scopeLabel)?.scopeLabel;
-  const avoid = pools.flatMap((p) => p.avoid ?? []);
-
-  const excluded = new Set(options.exclude ?? []);
   const now = options.now ?? Date.now();
 
-  // Null means "every depth". One set built once, so the two loops below cannot
+  // Null means "every depth". One set built once, so the two passes below cannot
   // drift into filtering differently — which would show a pool count taken from
   // one rule and a card drawn under the other.
   const depths = allowedDepths(options);
+  const eligible = depths ? all.filter((card) => depths.has(card.topic.depth)) : all;
 
-  const candidates: TopicCard[] = [];
-  for (const pool of pools) {
-    for (const card of pool.cards) {
-      if (excluded.has(card.ref)) continue;
-      if (depths && !depths.has(card.topic.depth)) continue;
-      if (!card.personal && endorsed && !endorsed.has(card.sourceId)) continue;
-      candidates.push(card);
-    }
-  }
+  const excluded = new Set(options.exclude ?? []);
+  let candidates = eligible.filter((card) => !excluded.has(card.ref));
 
   // Everything has been seen this sitting. Rather than deal a blank, forget the
   // sitting and start the deck again — the alternative is the app going quiet at
   // the exact moment its whole purpose is not to.
-  let wrapped = false;
-  if (candidates.length === 0 && excluded.size > 0) {
-    wrapped = true;
-    for (const pool of pools) {
-      for (const card of pool.cards) {
-        if (depths && !depths.has(card.topic.depth)) continue;
-        if (!card.personal && endorsed && !endorsed.has(card.sourceId)) continue;
-        candidates.push(card);
-      }
-    }
-  }
+  const wrapped = candidates.length === 0 && excluded.size > 0 && eligible.length > 0;
+  if (wrapped) candidates = eligible;
 
   const weights = candidates.map((card) => weightOf(card, now));
   const resting = weights.filter((w) => w < 1).length;
@@ -151,14 +124,7 @@ export async function draw(
     pool: candidates.length,
     resting,
     wrapped,
-    scope: {
-      friend: scope.friend,
-      pack: scope.pack,
-      depth: options.depth,
-      tone: options.tone,
-      label: scopeLabel,
-    },
-    avoid,
+    scope: { pack: scope.pack, depth: options.depth, tone: options.tone },
   };
 }
 
@@ -170,12 +136,11 @@ function allowedDepths(options: DrawOptions): Set<Depth> | null {
   return null;
 }
 
-/** One card's relative likelihood. Exported for the test that pins the ordering
- *  of the three effects against each other. */
+/** One card's relative likelihood. Exported for the test that pins the two
+ *  effects against each other. */
 export function weightOf(card: TopicCard, now = Date.now()): number {
   let weight = 1;
   if (card.starred) weight *= STARRED_WEIGHT;
-  if (card.personal) weight *= PERSONAL_WEIGHT;
 
   const days = daysSince(card.usedAt, now);
   if (days !== null && days < COOLDOWN_DAYS) weight *= RESTING_WEIGHT;

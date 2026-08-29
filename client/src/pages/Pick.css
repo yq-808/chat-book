@@ -1,14 +1,5 @@
-/* The picker. Everything here serves one shape: one dimension at the top, one
- * card in the middle, Back and Next under your thumb. */
-
-/*
- * The picker's own body: no bottom bar, so none of the room the other pages keep
- * clear for one. `client/index.html` sets the class, so this is right on the
- * first paint rather than one frame after it.
- */
-body.deck {
-  padding-bottom: calc(var(--s5) + env(safe-area-inset-bottom));
-}
+/* The picker, which is the whole app: one card in the middle, one dimension
+ * under your thumb, and a gesture that moves the card. */
 
 /*
  * THE LINE THAT MAKES THE SWIPE WORK.
@@ -82,15 +73,16 @@ body.deck {
   font-size: 14px;
 }
 
+/* One line, centred, with nothing to tap in it. It used to end in a link to the
+   notebook; there is no notebook page to link to now, and a single destination
+   on a single-screen app was the last piece of chrome standing. */
 .pick-count {
-  margin-top: var(--s3);
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: var(--s3);
+  margin: var(--s3) 0 0;
+  text-align: center;
   color: var(--ink-faint);
   font-size: 12px;
 }
+
 /*
  * How to move through the deck.
  *
@@ -121,17 +113,33 @@ body.deck {
 }
 
 /*
- * The card, and the surface the swipe is measured on.
+ * The stage, and the card that moves on it.
+ *
+ * `.pick-card` never moves: it is the fixed slot the card lives in, and it holds
+ * its height so that the tone strip under it cannot shift while a card is being
+ * dragged. `.deal` is the thing the thumb actually moves — `Pick.tsx` writes its
+ * transform directly, frame by frame, because the position of a card under a
+ * finger is a continuous value and no CSS class can hold one.
+ *
+ * `overflow: clip` keeps the leaving card inside the slot rather than sliding
+ * over the header and the tone strip on its way out — and, less visibly, keeps a
+ * transform from adding to the page's scroll height, which on this page is a
+ * correctness claim (see `touch-action` above).
  *
  * A spinner would be wrong here. The gap between a swipe and the new card is
- * ~100ms on a bucket, and the layout collapsing and reopening across it is far
- * more distracting than the wait — especially since the buttons under your thumb
- * would move. So the box keeps its height and the old card simply fades.
+ * ~100ms against a bucket, and a layout that collapses and reopens across it is
+ * far more distracting than the wait.
  */
 .pick-card {
   min-height: 200px;
+  overflow: clip;
+  /* Enough for the card's own shadow to survive the clip. */
+  overflow-clip-margin: var(--s4);
 }
 .pick-card.waiting {
   opacity: 0.45;
   transition: opacity 0.12s;
+}
+.deal {
+  will-change: transform, opacity;
 }

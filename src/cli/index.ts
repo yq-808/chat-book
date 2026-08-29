@@ -20,14 +20,14 @@ import { pushToBucket } from "./push.js";
  *
  * minimist's default is to sweep EVERYTHING after a bare `--` into `_`, and pnpm
  * forwards the separator verbatim — so without this filter
- * `pnpm pick -- --friend sam` parses no `friend` at all and the flag is silently
+ * `pnpm pick -- --pack rescue` parses no `pack` at all and the flag is silently
  * ignored. That is the documented invocation shape for every command here, so
  * the filter is load-bearing. `cli.test.ts` pins it.
  */
 const args = minimist(
   process.argv.slice(2).filter((a) => a !== "--"),
   {
-    string: ["friend", "pack", "depth"],
+    string: ["pack", "depth"],
     boolean: ["json", "dry"],
     // Cloud Run injects PORT; honour it so the container binds where it's told.
     default: { port: Number(process.env.PORT) || 4321 },

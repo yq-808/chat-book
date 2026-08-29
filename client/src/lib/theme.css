@@ -1,26 +1,27 @@
 /*
- * The one shared stylesheet — design tokens and the building blocks every page
- * uses. Page- and component-specific rules live beside the component.
+ * The one shared stylesheet — design tokens and the handful of building blocks
+ * the page uses. Page- and component-specific rules live beside the component.
  *
  * ## Mobile first, genuinely
  *
  * The base rules here are the PHONE, and the media query adds the desktop. That
  * is the opposite of the usual arrangement and it is the whole design brief:
  * this app is opened one-handed, at arm's length, in bad light, during a pause
- * in a conversation you are trying to rescue. A laptop is where you edit the
- * notebook, not where you use it.
+ * in a conversation you are trying to rescue. A laptop is where you write the
+ * packs, not where you use them.
  *
- * Three consequences run through everything below:
- *   - The primary action sits at the BOTTOM, in the thumb's arc, not the top.
+ * Two consequences run through everything below:
+ *   - What you tap sits at the BOTTOM, in the thumb's arc, not at the top.
  *   - Type for reading aloud is large and serif; chrome is small and sans.
- *   - Nothing that matters is more than one tap from the front door.
  *
  * ## Why it looks like paper
  *
  * The alternative — a flat card in a product sans — reads as a feed, and a feed
- * is a thing you scroll rather than a thing you take one item from. Ruled lines,
- * a margin rule and a warm stock say "notebook", and a notebook is an object you
- * consult. That is the behaviour the app wants.
+ * is a thing you scroll rather than a thing you take one item from. A warm
+ * stock, a margin rule and a serif say "notebook", and a notebook is an object
+ * you consult. That is the behaviour the app wants. The ruled lines that used to
+ * run behind the opener are gone: they were the one part of the metaphor that
+ * cost the sentence something, and the sentence is the product.
  */
 
 :root {
@@ -49,7 +50,6 @@
 
   --radius-sm: 8px;
   --radius: 12px;
-  --radius-lg: 18px;
 
   --s1: 4px;
   --s2: 8px;
@@ -65,9 +65,6 @@
      argument the app is making. */
   --font-read: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua",
     Georgia, serif;
-
-  /* The bottom bar's height, so body padding and sticky offsets agree. */
-  --bar: 58px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -95,9 +92,9 @@
 
 body {
   margin: 0;
-  /* The bottom bar is fixed, so the page has to end above it — plus whatever the
-     phone's home indicator claims underneath. */
-  padding: var(--s5) var(--s4) calc(var(--bar) + var(--s6) + env(safe-area-inset-bottom));
+  /* Nothing is fixed to the bottom of the screen any more, so the only thing
+     owed to the bottom edge is the phone's home indicator. */
+  padding: var(--s5) var(--s4) calc(var(--s5) + env(safe-area-inset-bottom));
   background: var(--bg);
   color: var(--ink);
   font: 15px/1.55 var(--font);
@@ -133,21 +130,14 @@ h1 {
   font-size: 12.5px;
   margin-top: 2px;
 }
-h2 {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.09em;
-  color: var(--ink-faint);
-  margin: var(--s6) 0 var(--s3);
-  font-weight: 650;
-}
 
 /* Buttons ------------------------------------------------------------------
  *
  * 44px minimum on anything tappable. That is Apple's number and it is not
  * negotiable here: the app is used while looking at a person rather than at the
  * screen, so a tap that misses costs more attention than the whole interaction
- * was worth. */
+ * was worth. The two marks on the card are the documented exceptions — see
+ * `TopicCard.css`. */
 button {
   font: inherit;
   font-size: 14px;
@@ -173,68 +163,18 @@ button:disabled {
   opacity: 0.45;
   cursor: default;
 }
-button.primary {
-  background: var(--accent);
-  color: #fff;
-  border-color: transparent;
-  font-size: 16px;
-  font-weight: 600;
-  box-shadow: var(--shadow);
-}
-button.primary:hover:not(:disabled) {
-  color: #fff;
-  background: color-mix(in srgb, var(--accent) 88%, #000);
-}
 button.ghost {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
+  color: var(--accent);
 }
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-a {
-  color: var(--accent);
-  text-decoration: none;
-}
-
-/* Cards ------------------------------------------------------------------- */
-.card {
-  background: var(--paper);
-  border: 1px solid var(--rule);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-sm);
-  padding: var(--s4);
-  margin-bottom: var(--s3);
-}
-
-/*
- * Ruled paper.
- *
- * The lines are a repeating gradient rather than an image so they scale with the
- * type: `--line` is the same value the text's line-height resolves to, which is
- * what keeps the writing sitting ON the rules instead of drifting across them at
- * larger sizes. `background-attachment: local` makes them scroll with the
- * content when a card is taller than the screen.
- */
-.ruled {
-  --line: 30px;
-  background-image: repeating-linear-gradient(
-    var(--paper),
-    var(--paper) calc(var(--line) - 1px),
-    var(--rule) calc(var(--line) - 1px),
-    var(--rule) var(--line)
-  );
-  background-attachment: local;
-}
-/* The margin rule, drawn as a border so it cannot be mistaken for content. */
-.margined {
-  border-left: 2px solid color-mix(in srgb, var(--margin-red) 55%, transparent);
-}
-
-/* Chips & pills ----------------------------------------------------------- */
+/* Chips ------------------------------------------------------------------- */
 .chip {
   display: inline-flex;
   align-items: center;
@@ -253,30 +193,15 @@ a {
   border-color: color-mix(in srgb, var(--accent) 35%, transparent);
   color: var(--accent);
 }
-.pill {
-  display: inline-block;
-  font-size: 10.5px;
-  font-weight: 650;
-  padding: 2.5px 8px;
-  border-radius: 999px;
-  letter-spacing: 0.02em;
-  text-transform: lowercase;
-  background: color-mix(in srgb, var(--ink-soft) 12%, transparent);
-  color: var(--ink-soft);
-}
-.pill.light { background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--accent); }
-.pill.deep { background: color-mix(in srgb, var(--margin-red) 15%, transparent); color: var(--margin-red); }
-.pill.star { background: color-mix(in srgb, var(--gold) 18%, transparent); color: var(--gold); }
 
-/* A horizontally scrolling strip of chips — the scope picker, a friend's packs.
- * Scrolls inside itself so it can never push the PAGE sideways. */
+/* The row the two tone buttons sit in. Scrolls inside itself so it can never
+   push the PAGE sideways. */
 .strip {
   display: flex;
   gap: var(--s2);
   overflow-x: auto;
   scrollbar-width: none;
-  /* Bleed to the screen edges so the strip reads as continuing past them, which
-     is what tells a thumb there is more to scroll to. */
+  /* Bleed to the screen edges so the strip reads as continuing past them. */
   margin: 0 calc(var(--s4) * -1) var(--s4);
   padding: 2px var(--s4);
 }
@@ -288,10 +213,6 @@ a {
 }
 
 /* Small shared text bits -------------------------------------------------- */
-.muted {
-  color: var(--ink-soft);
-  font-size: 12.5px;
-}
 .faint {
   color: var(--ink-faint);
   font-size: 12px;
@@ -303,8 +224,7 @@ a {
   padding: var(--s7) var(--s4);
   line-height: 1.75;
 }
-.empty code,
-.note code {
+.empty code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   padding: 1px 5px;
@@ -318,114 +238,21 @@ a {
   padding: var(--s3) 0;
 }
 
-/* A quiet strip that flags something. Used for the `avoid` list and for pack
- * files that would not parse — two different kinds of "you should know". */
-.note {
-  border: 1px solid color-mix(in srgb, var(--margin-red) 32%, var(--rule));
-  background: color-mix(in srgb, var(--margin-red) 6%, var(--paper));
-  border-radius: var(--radius-sm);
-  padding: var(--s3) var(--s4);
-  margin-bottom: var(--s3);
-  font-size: 13px;
-  line-height: 1.5;
-}
-.note b {
-  display: block;
-  font-size: 10.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--margin-red);
-  margin-bottom: 3px;
-}
-
-/* Bottom bar --------------------------------------------------------------
- *
- * Fixed to the bottom rather than the top, which is the single most important
- * layout decision in the app: on a 6" phone the top of the screen is not
- * reachable one-handed, and every one of these is a destination you might want
- * mid-conversation. */
-nav.bar {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 10;
-  display: flex;
-  /* The bar itself sits above the home indicator; the inset is padding inside
-     it, so the tint reaches the physical bottom of the screen. */
-  padding-bottom: env(safe-area-inset-bottom);
-  background: color-mix(in srgb, var(--paper) 88%, transparent);
-  backdrop-filter: blur(12px);
-  border-top: 1px solid var(--rule);
-}
-nav.bar a {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  height: var(--bar);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  color: var(--ink-faint);
-  text-decoration: none;
-}
-nav.bar a .icon {
-  font-size: 19px;
-  line-height: 1;
-}
-nav.bar a.active {
-  color: var(--accent);
-}
-
 /* Desktop -----------------------------------------------------------------
  *
  * Everything above is the phone. This is the concession to a laptop, and it is
- * deliberately small: more air, a wider column, and the bar unpinned from the
- * bottom edge — where, on a mouse-driven screen, there is no thumb to be near
- * and a floating strip over the content is just in the way. */
+ * deliberately small: more air and a slightly wider column. */
 @media (min-width: 720px) {
   body {
-    padding: var(--s7) var(--s6) var(--s7);
+    padding: var(--s7) var(--s6);
   }
   .wrap {
     max-width: 680px;
-  }
-  nav.bar {
-    position: static;
-    margin: 0 0 var(--s6);
-    border: 1px solid var(--rule);
-    border-radius: var(--radius);
-    background: var(--paper);
-    backdrop-filter: none;
-    padding-bottom: 0;
-  }
-  nav.bar a {
-    flex-direction: row;
-    gap: 7px;
-    height: 46px;
-    font-size: 13px;
-  }
-  nav.bar a .icon {
-    font-size: 15px;
   }
   .strip {
     margin-left: 0;
     margin-right: 0;
     padding-left: 0;
     padding-right: 0;
-  }
-}
-
-/* Respect a reduced-motion preference. The only animations here are a card
- * settling in and a button's press scale, but both are motion. */
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
   }
 }

@@ -1,11 +1,11 @@
 /**
  * A tiny in-memory TTL cache for the store reads behind every page.
  *
- * This is a multi-page app: every navigation re-hits the JSON API, and the
- * notebook lives in a bucket — so `/` and `/notebook` and `/friends` would each
- * pay a round trip to S3 for the same set of objects. That is the difference
- * between a card appearing instantly and a card appearing after a beat, and the
- * whole premise of this app is that the beat is the problem.
+ * The notebook lives in a bucket, and the page asks for a new card every time
+ * you swipe — so without this, every draw would pay a round trip to S3 for the
+ * same set of packs. That is the difference between a card appearing instantly
+ * and a card appearing after a beat, and the whole premise of this app is that
+ * the beat is the problem.
  *
  * It caches the *promise*, not the resolved value, so concurrent requests for
  * the same key share one in-flight read rather than each starting their own. A
@@ -73,15 +73,12 @@ export function invalidatePrefix(prefix: string): void {
  * The cache key namespace, in one place.
  *
  * Shared rather than module-private for one reason: starring a topic changes
- * what the notebook shelf shows (its starred count), what the friends list
- * shows, and what the picker weights — three modules, one write. A module
- * reaching into a sibling to clear its cache would be a dependency; agreeing on
- * the key namespace here is not.
+ * what the picker weights AND what `chat-book packs` counts — two modules, one
+ * write. A module reaching into a sibling to clear its cache would be a
+ * dependency; agreeing on the key namespace here is not.
  */
 export const CACHE = {
   packs: "packs:",
   pack: (id: string): string => `packs:one:${id}`,
-  friends: "friends:",
-  friend: (id: string): string => `friends:one:${id}`,
   marks: "marks:",
 } as const;

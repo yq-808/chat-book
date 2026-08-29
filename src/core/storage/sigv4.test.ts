@@ -109,7 +109,7 @@ test("the canonical URI keeps its slashes, a query value does not", () => {
 });
 
 test("encodes non-ASCII as UTF-8 bytes", () => {
-  // Byte-wise, not code-point-wise. A friend id with an accent in it would
+  // Byte-wise, not code-point-wise. A pack id with an accent in it would
   // otherwise produce a signature over a different string than the one sent.
   assert.equal(uriEncode("é"), "%C3%A9");
 });

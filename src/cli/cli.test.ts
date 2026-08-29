@@ -27,7 +27,6 @@ let root: string;
 before(async () => {
   root = await mkdtemp(join(tmpdir(), "chat-book-cli-"));
   await mkdir(join(root, "packs"), { recursive: true });
-  await mkdir(join(root, "friends"), { recursive: true });
   await writeFile(
     join(root, "packs", "warm-ups.json"),
     JSON.stringify({
@@ -37,11 +36,11 @@ before(async () => {
     })
   );
   await writeFile(
-    join(root, "friends", "sam.json"),
+    join(root, "packs", "opinions.json"),
     JSON.stringify({
-      name: "Sam",
-      packs: ["warm-ups"],
-      topics: [{ id: "hers", opener: "A TOPIC FOR SAM", depth: "medium" }],
+      title: "Opinions",
+      emoji: "🔥",
+      topics: [{ id: "other", opener: "THE OTHER TOPIC", depth: "medium" }],
     })
   );
 });
@@ -60,7 +59,7 @@ async function cli(...args: string[]): Promise<string> {
 
 test("prints usage listing every module's command", async () => {
   const out = await cli("help");
-  for (const name of ["pick", "packs", "friends", "serve", "push"]) {
+  for (const name of ["pick", "packs", "serve", "push"]) {
     assert.match(out, new RegExp(`\\b${name}\\b`), name);
   }
 });
@@ -70,34 +69,26 @@ test("an unknown command exits non-zero", async () => {
 });
 
 test("pick deals a topic from the store", async () => {
-  const out = await cli("pick");
+  const out = await cli("pick", "--pack", "warm-ups");
   assert.match(out, /THE ONLY TOPIC/);
 });
 
 test("--json prints the view rather than the prose", async () => {
   const view = JSON.parse(await cli("pick", "--json")) as { card: { ref: string } };
-  assert.equal(view.card.ref, "pack:warm-ups/only");
+  assert.match(view.card.ref, /^pack:(warm-ups\/only|opinions\/other)$/);
 });
 
 test("a bare `--` does not swallow the flags after it", async () => {
-  // `pnpm pick -- --friend sam` forwards the separator verbatim, and minimist's
-  // default sweeps everything after it into `_`. Without the filter in
-  // `cli/index.ts` this parses no `friend` at all and silently draws from
+  // `pnpm pick -- --pack warm-ups` forwards the separator verbatim, and
+  // minimist's default sweeps everything after it into `_`. Without the filter
+  // in `cli/index.ts` this parses no `pack` at all and silently draws from
   // everywhere — the flag appears to work and does nothing.
-  const view = JSON.parse(await cli("pick", "--", "--friend", "sam", "--json")) as {
-    card: { ref: string };
-    scope: { friend?: string };
-  };
-  assert.equal(view.scope.friend, "sam");
-});
-
-test("scoping to a friend admits their own topics and their packs", async () => {
-  const view = JSON.parse(await cli("pick", "--friend", "sam", "--json")) as {
+  const view = JSON.parse(await cli("pick", "--", "--pack", "warm-ups", "--json")) as {
     pool: number;
-    scope: { label?: string };
+    scope: { pack?: string };
   };
-  assert.equal(view.pool, 2); // one personal + one from the endorsed pack
-  assert.equal(view.scope.label, "Sam");
+  assert.equal(view.scope.pack, "warm-ups");
+  assert.equal(view.pool, 1);
 });
 
 test("depth narrows the pool", async () => {
@@ -112,13 +103,7 @@ test("depth narrows the pool", async () => {
 test("packs lists the shelf", async () => {
   const out = await cli("packs");
   assert.match(out, /Warm-ups/);
-  assert.match(out, /1 packs · 1 topics/);
-});
-
-test("friends lists the people", async () => {
-  const out = await cli("friends");
-  assert.match(out, /Sam/);
-  assert.match(out, /never used/);
+  assert.match(out, /2 packs · 2 topics/);
 });
 
 test("push refuses without a bucket rather than silently doing nothing", async () => {

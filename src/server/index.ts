@@ -5,10 +5,10 @@
  * web/dist/ (a build-time step — nothing framework-related ships at runtime);
  * this server hands out those static files plus the JSON API.
  *
- * What it does NOT contain is any knowledge of what the app holds. Every page
- * and every route belongs to a module (`src/modules/`), and this file's whole
- * job is: authenticate, find the route, call it. Adding a feature does not touch
- * this file.
+ * What it does NOT contain is any knowledge of what the app holds. The page and
+ * every route belong to a module (`src/modules/`), and this file's whole job is:
+ * authenticate, find the route, call it. Adding a feature does not touch this
+ * file.
  */
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -27,12 +27,11 @@ import { enabledModules } from "../core/modules.js";
 import type { ModuleDef, RouteDef, ServerOptions } from "../core/modules.js";
 import { ALL_MODULES } from "../modules/index.js";
 import { storeLabel } from "../core/storage/index.js";
-import type { ModulesPayload } from "../types.js";
 
 export type { ServerOptions };
 
 const PROJECT_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-/** The Vite build output: one entry HTML file per page plus a hashed assets/ folder. */
+/** The Vite build output: the page's entry HTML plus a hashed assets/ folder. */
 const DIST_DIR = join(PROJECT_ROOT, "web", "dist");
 
 /** A resolved route table: exact path + method -> handler. */
@@ -73,24 +72,6 @@ function buildTable(modules: ModuleDef[]): Table {
   }
 
   return { modules, pages, routes };
-}
-
-/**
- * Where to send someone who asks for `/` when no module serves it.
- *
- * `/` belongs to the picker, so with that module switched off the root has no
- * owner — and 404ing the address on the home screen is a poor way to say "this
- * deployment is the notebook without the dice".
- *
- * Only ever called AFTER the page table has missed, which is what guarantees the
- * result is not `/` itself.
- */
-function landing(table: Table): string | null {
-  for (const module of table.modules) {
-    const first = module.pages?.[0]?.paths.find((p) => p !== "/");
-    if (first) return first;
-  }
-  return null;
 }
 
 async function handle(
@@ -135,27 +116,6 @@ async function handle(
     if (page) {
       await sendPage(res, DIST_DIR, page);
       return;
-    }
-
-    // The enabled modules, for the client's nav. Served by the host rather than
-    // by a module because it describes the SET — no module can answer for its
-    // siblings, and one that could would be a module that cannot be removed.
-    if (path === "/api/modules") {
-      const payload: ModulesPayload = {
-        modules: table.modules.map((m) => ({ id: m.id, title: m.title })),
-        nav: table.modules.flatMap((m) => m.nav ?? []),
-      };
-      sendJson(res, 200, payload);
-      return;
-    }
-
-    if (path === "/") {
-      const to = landing(table);
-      if (to) {
-        res.writeHead(302, { location: to });
-        res.end();
-        return;
-      }
     }
 
     // Anything else that isn't an API route: try the Vite build output (hashed

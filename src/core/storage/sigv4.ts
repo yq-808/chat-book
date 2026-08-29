@@ -59,7 +59,7 @@ export const sha256Hex = (body: string | Buffer): string =>
 /**
  * AWS's percent-encoding: unreserved characters pass, everything else becomes
  * %XX in upper case. Encodes byte by byte, so a non-ASCII key (an emoji in a
- * friend's id, say) encodes its UTF-8 bytes rather than its code points.
+ * pack id, say) encodes its UTF-8 bytes rather than its code points.
  *
  * `encodeSlash: false` is for the canonical URI, where `/` separates path
  * segments and must survive.

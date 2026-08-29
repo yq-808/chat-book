@@ -1,21 +1,35 @@
 /*
  * The topic card — the one component the whole app exists to render.
  *
- * Two sizes of the same thing. `.big` is the picker's single card, set at a size
- * meant to be read across a table; the default is the list row you scan through
- * on the shelf and on a person's page.
+ * One size, set to be read across a table rather than scanned in a list. There
+ * used to be a smaller variant for the shelf and a person's page; both pages are
+ * gone, and a size flag with one caller is a branch nobody reads.
  */
 
 .topic {
   position: relative;
   border-radius: var(--radius);
   border: 1px solid var(--rule);
-  box-shadow: var(--shadow-sm);
-  padding: var(--s4) var(--s4) var(--s4) var(--s5);
-  margin-bottom: var(--s3);
+  /* The paper. It used to come from the ruled-lines gradient, which is why this
+     line is here and not in the shorthand above — the rules went, the stock
+     stayed. Without it the card would take the page's own background and stop
+     reading as a card at all. */
+  background: var(--paper);
+  box-shadow: var(--shadow);
+  padding: var(--s5) var(--s5) var(--s5) var(--s6);
+  /*
+   * The margin rule of a school exercise book — the one thing left of the ruled
+   * paper, and the one worth keeping: it says "written down" without putting
+   * anything behind the words.
+   *
+   * Drawn as a border rather than as a background so it cannot be mistaken for
+   * content, and restated AFTER the `border` shorthand above, which resets all
+   * four edges.
+   */
+  border-left: 2px solid color-mix(in srgb, var(--margin-red) 55%, transparent);
 }
 
-/* The source line: which pack or which person this came from. */
+/* The source line: which pack this came from. */
 .topic .from {
   display: flex;
   align-items: center;
@@ -33,8 +47,7 @@
   letter-spacing: 0;
 }
 /* Pushed right, so the star and the "asked before" note share the line rather
-   than costing a row of their own. `auto` also does the right thing inside a
-   pack, where the source label is suppressed and this is the row's only child. */
+   than costing a row of their own. */
 .topic .from .end {
   margin-left: auto;
   display: flex;
@@ -46,8 +59,10 @@
 
 .topic .opener {
   font-family: var(--font-read);
-  font-size: 17px;
-  line-height: 1.45;
+  font-size: 23px;
+  line-height: 33px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
   color: var(--ink);
   margin: 0;
   /* An opener is a sentence someone will read out. Hyphenation would break it
@@ -65,16 +80,16 @@
  */
 .topic .next {
   list-style: none;
-  margin: var(--s3) 0 0;
+  margin: var(--s4) 0 0;
   padding: 0;
   border-top: 1px dashed var(--rule);
-  padding-top: var(--s3);
+  padding-top: var(--s4);
 }
 .topic .next li {
   position: relative;
   padding-left: 18px;
-  font-size: 13.5px;
-  line-height: 1.5;
+  font-size: 14.5px;
+  line-height: 1.55;
   color: var(--ink-soft);
 }
 .topic .next li + li {
@@ -87,80 +102,8 @@
   color: var(--ink-faint);
 }
 
-/* The picker's card ------------------------------------------------------- */
-.topic.big {
-  padding: var(--s5) var(--s5) var(--s5) var(--s6);
-  box-shadow: var(--shadow);
-  /* Ruled lines are set to the opener's line box, so the writing sits on them. */
-  --line: 33px;
-  /*
-   * The margin rule, restated here rather than left to `.margined` in theme.css.
-   * `.topic` above sets the `border` SHORTHAND, which resets all four edges, and
-   * this stylesheet loads after theme.css — so the two rules tie on specificity
-   * and source order decides. The red line simply did not appear, with nothing
-   * to indicate why.
-   */
-  border-left: 2px solid color-mix(in srgb, var(--margin-red) 55%, transparent);
-}
-.topic.big .opener {
-  font-size: 23px;
-  line-height: 33px;
-  font-weight: 500;
-  letter-spacing: -0.005em;
-}
-.topic.big .next {
-  margin-top: var(--s4);
-  padding-top: var(--s4);
-}
-/* One follow-up per ruled line. Setting the line box to `--line` rather than to
-   something typographically tighter is what puts them ON the rules instead of
-   drifting across them — which is the whole difference between ruled paper and a
-   card with stripes behind it. The gap between items goes to zero for the same
-   reason: the rule spacing IS the gap. */
-.topic.big .next li {
-  font-size: 14.5px;
-  line-height: var(--line);
-}
-.topic.big .next li + li {
-  margin-top: 0;
-}
-/* The dashed divider is dropped once the rules line up — two horizontal lines
-   a few pixels apart read as a mistake. */
-.topic.big .next {
-  border-top: none;
-}
-
-/* A card the picker has just dealt, easing in. Short and small — enough to read
-   as "a new one", not enough to wait for. */
-@keyframes deal {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-.topic.big.dealt {
-  animation: deal 0.18s ease-out;
-}
-
-/* A row that is also a link (the shelf, a person's list). */
-.topic.tappable {
-  cursor: pointer;
-  background: var(--paper);
-}
-.topic.tappable:active {
-  background: var(--paper-2);
-}
-
 /*
  * "Used it", beside the star in the card's own top row.
- *
- * It sits here rather than in the row of buttons below the card, and that is the
- * deliberate half: that row is Back and Next and nothing else, because a third
- * button between two navigation buttons is one a thumb has to aim at.
  *
  * A KNOWN exception to the 44px rule, and the only one besides the star it sits
  * next to. Both are reversible marks — a miss writes something a second tap
@@ -206,11 +149,8 @@
 }
 
 @media (min-width: 720px) {
-  .topic.big .opener {
+  .topic .opener {
     font-size: 25px;
     line-height: 36px;
-  }
-  .topic.big {
-    --line: 36px;
   }
 }

@@ -1,20 +1,20 @@
 # Chat Book
 
-A pocket notebook of things to talk about with the people you know — for the
-moment a conversation goes quiet and neither of you can think of anything.
+Something to say when the table goes quiet.
 
 Open it and it has already dealt you a card: not a subject like "travel", but a
-sentence you can read out, with two follow-ups underneath for when the first
-answer runs dry. Swipe up for the next one, down for the one before.
+sentence you can read out to a group, with two follow-ups underneath for when
+the first answer runs dry. Swipe up for the next one, down for the one before —
+the card follows your thumb and goes when you let it go.
 
 ```
 🛟 RESCUE                            USED IT   ☆
 
-What's one thing that happened this week
-that you're still thinking about?
+One thing from this week you're still
+thinking about — everyone gets a go.
 
-→ Good thinking-about or bad thinking-about?
-→ Have you told anyone else yet?
+→ Whose is the good kind of still-thinking-about?
+→ Who hasn't told anyone else yet?
 
 
    swipe up for the next one · down to go back
@@ -22,33 +22,36 @@ that you're still thinking about?
             ( Fun )    ( Real )
 ```
 
-A card and two buttons, and that is the whole screen. No tabs, no Back and Next,
-no menu — you swipe, the way you already swipe everything else. Fun draws the
-light ones and Real draws the rest, so between them they are still the whole
-notebook. Everything else — who you're with, which pack — was a decision to make
-before the app had done anything, by someone mid-sentence holding the phone in
-one hand, and it is not on this page. The notebook, the people and the stars are
-one link away at the foot of it.
+A card and two buttons, and that is the whole app. One screen: no tabs, no Back
+and Next, no menu, nowhere else to go — you swipe, the way you already swipe
+everything else. Fun draws the light ones and Real draws the rest, so between
+them they are still the whole notebook.
 
 On a laptop the arrow keys do what the swipe does.
 
+## Written for a table, not for one listener
+
+Every opener here has to work on a group of four or five, and that rules out
+most of what a conversation-starter list usually contains. "What do you remember
+about the first time we met?" is a fine question and a dead card: it seats
+everybody else in the room as an audience while two people talk.
+
+So each one has to pass three tests — anyone at the table can go first, everyone
+has an answer, and the answers are worth hearing side by side. The follow-ups
+are built the same way: most of them pass the question ON (*who's got a better
+one*, *who here disagrees*) rather than digging into the first answer, because
+in a group the failure mode is one person being cross-examined.
+
 ## What's in it
 
-**Packs** are the shared shelf — themed sets that work with anyone: Rescue,
-Warm-ups, Right now, Memory lane, Hypotheticals, Deep cuts, Opinions, Work.
-Eight of them, seventy-odd topics, seeded by `pnpm seed`.
+**Packs** are the shelf — themed sets of topics: Rescue, Warm-ups, Right now,
+Memory lane, Hypotheticals, Deep cuts, Opinions, Work. Eight of them, seventy-odd
+topics, seeded by `pnpm seed`.
 
-**Friends** are the other half, and the reason this is a notebook rather than a
-deck of cards. Each person gets their own list — *how's the new place settling
-in?*, *how's your sister doing after last year?* — plus the packs that suit
-them, plus an `avoid` list of what to stay off. Open someone's page to read
-theirs, with the avoid list above their topics; `pnpm pick --friend sam` deals
-one scoped to them. The picker on the phone does not scope to a person — it has
-one dimension and no menus, which is the trade this version makes.
-
-**Marks** are what you've starred and what you've already asked. Starred topics
-come up three times as often; used ones go to sleep for six weeks, so you don't
-ask the same person the same question twice and look like you weren't listening.
+**Marks** are the star and "Used it" on the card. Starred topics come up three
+times as often; used ones go to sleep for six weeks, so you don't put the same
+question to the same people twice and look like you weren't listening. Neither
+has a page to visit — a star's whole job is to change what the next swipe deals.
 
 ## Running it
 
@@ -56,7 +59,7 @@ ask the same person the same question twice and look like you weren't listening.
 pnpm install
 pnpm seed        # writes a starter notebook into data/
 pnpm dev:api     # the JSON API on :4321
-pnpm dev         # the pages on :5173, proxying /api to the above
+pnpm dev         # the page on :5173, proxying /api to the above
 ```
 
 Then open <http://localhost:5173>. No credentials, no bucket, no account, not
@@ -66,53 +69,32 @@ There's a CLI too, which is the fastest way to see it working:
 
 ```bash
 pnpm pick                      # deal one
-pnpm pick -- --friend sam      # deal one for Sam
 pnpm pick -- --tone fun        # the light ones, as the phone's Fun button does
 pnpm pick -- --depth deep      # only the heavy ones — the finer grade, laptop-only
+pnpm pick -- --pack rescue     # from one pack
 pnpm packs                     # what's on the shelf
-pnpm friends                   # who's in it, and when you last asked them anything
 ```
 
 ## Writing the notebook
 
-The content is JSON files under `data/`, edited on a laptop and uploaded ahead
-of time. There is deliberately no editor in the app: composing a good opener is
-slow and considered, and the app's job is the exact opposite — hand you one
-instantly. Those are different tools.
+The content is JSON files under `data/packs/`, edited on a laptop and uploaded
+ahead of time. There is deliberately no editor in the app: composing a good
+opener is slow and considered, and the app's job is the exact opposite — hand
+you one instantly. Those are different tools.
 
 `data/packs/<id>.json`:
 
 ```json
 {
   "title": "Rescue",
-  "blurb": "The room just went quiet. Say one of these.",
+  "blurb": "The table just went quiet. Say one of these and let it go round.",
   "emoji": "🛟",
   "topics": [
     {
-      "id": "week-thing",
+      "id": "small-good",
       "depth": "light",
-      "opener": "What's one thing that happened this week that you're still thinking about?",
-      "followups": ["Good thinking-about or bad thinking-about?", "Have you told anyone else yet?"]
-    }
-  ]
-}
-```
-
-`data/friends/<id>.json`:
-
-```json
-{
-  "name": "Sam",
-  "emoji": "🎧",
-  "note": "Flatmate 2019–22, now two hours away.",
-  "packs": ["memory-lane", "deep-cuts", "rescue"],
-  "avoid": ["The old flat's deposit — still unresolved"],
-  "topics": [
-    {
-      "id": "the-move",
-      "depth": "medium",
-      "opener": "How's the new place settling in — is it starting to feel like yours?",
-      "followups": ["What's still in boxes?", "Do you regret the area?"]
+      "opener": "Smallest thing that's made you happy this week. Smallest wins.",
+      "followups": ["Can anyone go smaller?", "Whose is the most embarrassing?"]
     }
   ]
 }
@@ -120,18 +102,19 @@ instantly. Those are different tools.
 
 Notes on the shape:
 
-- **`opener` is the sentence you say.** Not a heading. If the card still needs
-  translating into words while someone is looking at you, it has failed.
+- **`opener` is the sentence you say**, out loud, to everyone there. Not a
+  heading. If the card still needs translating into words while five people are
+  looking at you, it has failed.
 - **`id` comes from the filename**, not the body — the file's location is what
-  every link and every star is keyed on.
+  every star is keyed on.
 - **`depth`** is `light` / `medium` / `deep`. Unstated means `medium`. The phone
   offers two buttons over the three: Fun draws `light`, Real draws `medium` and
   `deep`, so nothing falls between them. `--depth` still takes the exact grade.
-- **An empty `packs` list means "no preference"** and draws from the whole
-  shelf, not "endorses nothing".
-- `pnpm seed` writes the two sample people, `sam` and `alex`. Replace them.
+- A pack that will not parse is **reported**, never silently skipped: these files
+  are uploaded by hand, so a malformed one is a pack you believe is live.
 
-`data/` is gitignored — it has your friends' names in it.
+`data/` is gitignored. It is the content, not the app — and the app is what this
+repository is. `scripts/seed.mts` holds the starting set.
 
 ## Deploying
 
@@ -145,13 +128,13 @@ Then the bucket, and the code:
 
 ```bash
 pnpm deploy                  # local checks, then Cloud Run from source
-pnpm deploy -- --content     # push data/packs + data/friends first, then deploy
+pnpm deploy -- --content     # push data/packs first, then deploy
 pnpm deploy -- --content-only  # just the content
 ```
 
 `--content` goes through `pnpm push`, not `gcloud storage cp`, so every file is
 parsed before it is uploaded — a stray trailing comma reaching the bucket shows
-up as a pack missing from the shelf, discovered from a phone, in a pub.
+up as a pack that is simply not there, discovered from a phone, in a pub.
 
 ### The one step that is not in this script
 
@@ -239,9 +222,9 @@ deployed copy needs no key at all — its service account is granted
 ### Access
 
 Set `IAP_ENABLED=true` (behind Identity-Aware Proxy) or `APP_PASSWORD`. On Cloud
-Run the server **refuses to start** with neither, and that guard is not
-paranoia: the notebook is a list of the people you know, private notes about
-them, and the subjects that would hurt them.
+Run the server **refuses to start** with neither. It is your notebook and the
+stars in it are a record of what you have actually said to people; that is not
+something to leave open to the internet because a flag was easy to forget.
 
 ## How it's put together
 
@@ -250,25 +233,27 @@ Same shape as its sibling `money-diary`, and for the same reasons.
 ```
 src/
   core/          storage (local + GCS + S3), auth, http, cache, marks, module contract
-  modules/       pick · notebook · friends · marks
+  modules/       pick · notebook · marks
   server/        node:http host — authenticate, find the route, call it
   cli/           argv -> the same module commands
-client/          one .html + one main.*.tsx per page, Vite -> web/dist
+client/          one page: index.html + main.index.tsx, Vite -> web/dist
 ```
 
-A **module** declares its pages, JSON routes, CLI commands, nav entry, and what
-it contributes to the picker's pool. Nothing else in the repo knows it exists —
-the server and the CLI both build their tables by walking the enabled ones, so
-adding a feature is one directory and removing one is `MODULES_DISABLED=`.
+A **module** declares its pages, JSON routes, CLI commands, and what it
+contributes to the picker's pool. Nothing else in the repo knows it exists — the
+server and the CLI both build their tables by walking the enabled ones, so adding
+a feature is one directory and removing one is `MODULES_DISABLED=`.
 
-The one interesting piece of that is how the picker scopes to a person without
-any module importing another. Only the friends module knows which packs suit
-Sam; only the notebook module knows what is in them. So the friends module
-answers with Sam's own topics plus the pack *ids* it endorses, the notebook
-module answers with every pack card it has, and the picker intersects the two.
-Switch the friends module off and nobody supplies a scope, so the picker draws
-from everything — the correct behaviour, arrived at by construction rather than
-by a special case.
+There are three, and only one of them has a page: `pick` is the app, `notebook`
+is the content it draws from, `marks` is what a tap on the card writes. The
+picker never reads a pack itself — it asks every enabled module what it has and
+deals from what comes back, which is why switching one off is safe rather than a
+special case.
+
+The app used to be larger: a shelf you could browse, a page per person with the
+topics you had ready for them, a list of everything you had starred. All of it
+is gone, and the deletion is the feature — every one of those was a destination
+on a screen whose whole job is to hand you one sentence before a silence sets in.
 
 **Runtime dependencies: one.** `minimist`, for the CLI. React is compiled into
 `web/dist` at build time and never ships; S3 is `fetch` plus `node:crypto`.
@@ -284,12 +269,16 @@ pnpm check       # client
 
 The e2e suite's **default project is a phone**, not a desktop — this app is used
 one-handed at arm's length, so that is the case that has to work and the laptop
-is the afterthought. `phone.spec.ts` asserts the two things nothing else catches:
-that no page can be dragged sideways off its own edge, that the picker fits the
-screen without scrolling — it gives every vertical drag to the swipe, so anything
-you would have to scroll to is unreachable — and that what you tap stays in the
-thumb's arc.
+is the afterthought. `phone.spec.ts` asserts what nothing else catches: that the
+page cannot be dragged sideways off its own edge, that it fits the screen without
+scrolling — it gives every vertical drag to the swipe, so anything you would have
+to scroll to is unreachable — that what you tap stays in the thumb's arc, and
+that there is still nowhere to navigate to.
 
-It cannot test the swipe itself: Playwright has no gesture for it, and with the
-buttons gone the specs drive the deck with the arrow keys instead. That one part
-is checked in a browser.
+`swipe.spec.ts` drives the gesture with synthesized touch events, which pins the
+part that edits break — the card following your thumb, the threshold when it
+lifts, the resistance at the front of the deck. What it cannot prove is that a
+phone lets the app have the gesture at all: synthesized events skip the
+browser's own arbitration, and that is precisely where the real failure lives.
+Remove `touch-action: pan-x` and every assertion still passes while the app is
+dead in the hand. That half is checked by holding it.

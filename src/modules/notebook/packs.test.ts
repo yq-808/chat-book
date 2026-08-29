@@ -88,5 +88,4 @@ test("cards carry provenance the marks are keyed on", () => {
   assert.equal(cards[0].ref, "pack:warm-ups/coffee");
   assert.equal(cards[0].sourceId, "warm-ups");
   assert.equal(cards[0].sourceTitle, "Warm-ups");
-  assert.equal(cards[0].personal, false);
 });
