@@ -29,14 +29,18 @@ const FIXTURES = fileURLToPath(new URL("./__fixtures__", import.meta.url));
 const PREFIXES = ["packs"];
 
 /**
- * Credentials that would send a read to a bucket instead of the temp store.
+ * Anything that would send a read or a write somewhere real.
  *
  * Cleared rather than merely assumed absent: the test process inherits the
  * developer's shell, and a stray `export S3_BUCKET=…` is otherwise the
  * difference between a hermetic run and one that reads — and, when a spec taps a
  * star, WRITES — to real storage.
+ *
+ * `FIRESTORE_PROJECT` is here for exactly that reason and one more: the specs
+ * tap the star, so a set variable would append a row of junk history to a real
+ * database on every single run.
  */
-const BUCKET_ENV = [
+const REMOTE_ENV = [
   "GCS_BUCKET",
   "S3_BUCKET",
   "S3_ENDPOINT",
@@ -44,6 +48,8 @@ const BUCKET_ENV = [
   "AWS_ACCESS_KEY_ID",
   "AWS_SECRET_ACCESS_KEY",
   "AWS_SESSION_TOKEN",
+  "FIRESTORE_PROJECT",
+  "FIRESTORE_DATABASE",
 ];
 
 /** Writes the fixture store into `root` and returns it. */
@@ -61,7 +67,7 @@ async function seedStore(root: string): Promise<string> {
 /** Creates a fresh temp store, seeds it, and points the process at it. */
 export async function seedTempStore(): Promise<string> {
   const root = await seedStore(await mkdtemp(join(tmpdir(), "chat-book-e2e-")));
-  for (const name of BUCKET_ENV) delete process.env[name];
+  for (const name of REMOTE_ENV) delete process.env[name];
   process.env.DATA_DIR = root;
   return root;
 }

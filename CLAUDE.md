@@ -71,11 +71,11 @@ ignores it will look fine in review and be wrong in use:
   whoever answered or nominating who is next. One question buys thirty seconds;
   in a group, a question aimed at one person buys less, and a question that goes
   round the table has stopped being a conversation.
-- **44px minimum on anything tappable**, with two named exceptions. A miss costs
+- **44px minimum on anything tappable**, with one named exception. A miss costs
   more attention than the interaction was worth, because the holder is looking at
-  people. The star and "Used it" are smaller because both are marks a second tap
-  undoes; everything that moves you through the deck is 44 and `phone.spec.ts`
-  holds it there.
+  people. The star is smaller because it is a mark a second tap undoes;
+  everything that moves you through the deck is 44 and `phone.spec.ts` holds it
+  there.
 - **Nothing sits behind the words.** The card used to be ruled paper. The lines
   were the one part of the notebook metaphor that cost the sentence legibility,
   and the sentence is the product. The margin rule stayed; the rules went.
@@ -85,7 +85,8 @@ ignores it will look fine in review and be wrong in use:
 Same shape as the sibling `money-diary`, deliberately.
 
 - `src/core/` — storage (`ObjectStore`: local FS, GCS and S3), auth, http, cache,
-  marks, refs, and the module contract. Imports no module, ever.
+  marks, refs, the Firestore star history, and the module contract. Imports no
+  module, ever.
 - `src/modules/<id>/` — `pick`, `notebook`, `marks`. Each declares pages, routes,
   CLI commands, and `topics()`. Only `pick` has a page.
 - `src/server/` — `node:http`. Authenticate, find the route, call it. Adding a
@@ -94,8 +95,9 @@ Same shape as the sibling `money-diary`, deliberately.
   `web/dist`.
 
 **Runtime dependencies: one** (`minimist`). React compiles into `web/dist` at
-build time. S3 is `fetch` + `node:crypto`. Keep it that way — if a change wants
-an SDK, that is a signal to look at what it is actually doing.
+build time. S3 is `fetch` + `node:crypto`; GCS and Firestore are `fetch` plus a
+metadata-server token they share (`core/gcp-token.ts`). Keep it that way — if a
+change wants an SDK, that is a signal to look at what it is actually doing.
 
 ### What was deleted, and why it must not come back
 
@@ -204,6 +206,43 @@ queue. That covers a double-tap; it does not cover two instances. The app is
 single-holder by design and the loss would be one star. Don't add a lease for
 it without a reason.
 
+### A star writes twice, and only one of them matters
+
+`marks/index.json` is the live state the picker weights on. `core/firestore.ts`
+appends a second, attributed row to a history **nothing reads** — the user, the
+ref, star or un-star, and when.
+
+Three things about it that an edit gets wrong:
+
+- **It cannot fail the star.** `recordStar` never rejects; a bad response is
+  logged and swallowed. The star is the product.
+- **It is awaited, not detached.** Fire-and-forget looks obviously right here and
+  is wrong: Cloud Run throttles CPU once the response is sent, so a detached
+  write may simply not happen. The cost of awaiting is invisible because the card
+  already moved optimistically.
+- **The user comes from IAP and is trusted ONLY behind IAP.**
+  `x-goog-authenticated-user-email` is a plain header; without a proxy in front
+  to sign it, any caller could send any name. `requestUser` in `core/auth.ts`
+  checks `iapEnabled()` first for that reason, and `auth.test.ts` pins it.
+
+Unset `FIRESTORE_PROJECT` makes the whole thing a no-op, which is what keeps a
+laptop and the e2e run off a real database — `test/e2e/harness.ts` clears it
+alongside the bucket variables, because the specs tap the star.
+
+### What was removed with "Used it"
+
+There was a second mark: "Used it" rested a topic for six weeks so a question
+would not reach the same people twice. The button, the `used` map in the marks
+file, the cooldown weight in `pick.ts`, `PickView.resting` and the "N resting"
+line are all gone. Two consequences:
+
+- **A repeat is now possible.** The only thing stopping one is `exclude`, the
+  picker's memory of this sitting, which is a much shorter memory than six weeks.
+- **`weightOf` lost its clock**, and `DrawOptions.now` went with it. Nothing read
+  it; a parameter nothing reads is one every future reader has to check the
+  emptiness of. A stale `used` key still sits in the deployed marks file and is
+  simply never read — the next star write drops it.
+
 ## Content
 
 `data/packs/*.json`, edited on a laptop and uploaded by `pnpm push`. `data/` is
@@ -226,8 +265,7 @@ hand-uploaded, so a malformed one is a pack the holder believes is live.
 
 - **A freshly-pushed pack is invisible for up to 10 minutes.** That is the read
   cache. `?fresh=1` on any URL drops it.
-- **Optimistic writes.** The star and "Used it" update the UI before the POST
-  lands. Any e2e spec that taps one must `waitForResponse` before navigating —
+- **Optimistic writes.** The star updates the UI before the POST lands. Any e2e spec that taps one must `waitForResponse` before navigating —
   asserting the label only proves the optimistic update ran, and `goto` aborts
   the request.
 - **The e2e store is shared across the whole run** and both projects run every

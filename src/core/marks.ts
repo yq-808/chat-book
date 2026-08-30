@@ -1,11 +1,17 @@
 /**
- * What you have starred, and what you have already used.
+ * What you have starred.
  *
  * Cross-cutting rather than a module's own business: two modules render marks
  * (the picker weights on them, `chat-book packs` counts them) and one writes
  * them. Putting the store shape here means the `marks` module is only an HTTP
  * surface over it, and neither of the other two has to import that module to
  * show a filled-in star.
+ *
+ * There used to be a second mark — "Used it", which rested a topic for six weeks
+ * so the same question would not reach the same people twice. It and the
+ * cooldown it drove were removed; the star is the only mark there is. A `used`
+ * key still sits in the stored object from before, and is simply not read — the
+ * next write drops it, which is the whole of the migration.
  *
  * ## Why one object rather than one per mark
  *
@@ -18,7 +24,7 @@
  *
  * The cost is that a write is read-modify-write, so two of them racing lose one.
  * {@link writeQueue} serialises the writes this process makes, which covers the
- * case that actually happens — a double-tap, or a star and a "used" landing
+ * case that actually happens — a double-tap on the star, or two stars landing
  * together. It does NOT cover two instances writing at once; the app is
  * single-holder by design (see `core/auth.ts`), and the loss if it ever happened
  * is one star, recoverable by tapping it again.
@@ -33,11 +39,9 @@ const KEY = "marks/index.json";
 export interface Marks {
   /** Refs you have starred, newest first. */
   starred: TopicRef[];
-  /** Ref -> ISO date it was last marked used. */
-  used: Record<TopicRef, string>;
 }
 
-const EMPTY: Marks = { starred: [], used: {} };
+const EMPTY: Marks = { starred: [] };
 
 /**
  * The current marks, cached.
@@ -52,10 +56,7 @@ export function loadMarks(): Promise<Marks> {
     if (!raw) return EMPTY;
     try {
       const parsed = JSON.parse(raw) as Partial<Marks>;
-      return {
-        starred: Array.isArray(parsed.starred) ? parsed.starred : [],
-        used: typeof parsed.used === "object" && parsed.used ? parsed.used : {},
-      };
+      return { starred: Array.isArray(parsed.starred) ? parsed.starred : [] };
     } catch {
       // A corrupt marks file must not take the notebook down with it. The
       // topics are the content; the marks are a garnish on them.
@@ -94,41 +95,8 @@ export const setStarred = (ref: TopicRef, starred: boolean): Promise<Marks> =>
       : marks.starred.filter((r) => r !== ref),
   }));
 
-/**
- * Records that a topic was actually used, which is what stops the picker
- * offering it again next week.
- *
- * `at` is overridable so a test can assert on dated behaviour without waiting a
- * month for it, and so the CLI can backfill a conversation you had yesterday.
- */
-export const setUsed = (ref: TopicRef, at: Date = new Date()): Promise<Marks> =>
-  update((marks) => ({
-    ...marks,
-    used: { ...marks.used, [ref]: at.toISOString().slice(0, 10) },
-  }));
-
-/** Forgets that a topic was used — an undo for a mis-tap. */
-export const clearUsed = (ref: TopicRef): Promise<Marks> =>
-  update((marks) => {
-    const used = { ...marks.used };
-    delete used[ref];
-    return { ...marks, used };
-  });
-
-/** Applies stars and dates to freshly-built cards. */
+/** Applies stars to freshly-built cards. */
 export function decorate(cards: TopicCard[], marks: Marks): TopicCard[] {
   const starred = new Set(marks.starred);
-  return cards.map((card) => ({
-    ...card,
-    starred: starred.has(card.ref),
-    usedAt: marks.used[card.ref],
-  }));
-}
-
-/** Whole days since `isoDate`, or null when it is absent or unparseable. */
-export function daysSince(isoDate: string | undefined, now = Date.now()): number | null {
-  if (!isoDate) return null;
-  const then = Date.parse(isoDate);
-  if (Number.isNaN(then)) return null;
-  return Math.floor((now - then) / 86_400_000);
+  return cards.map((card) => ({ ...card, starred: starred.has(card.ref) }));
 }

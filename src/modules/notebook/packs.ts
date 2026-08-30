@@ -78,7 +78,7 @@ export function parsePack(raw: string, id: string): Pack {
   const topics = body.topics.map((topic, i) => parseTopic(topic, `topics[${i}]`));
   const seen = new Set<string>();
   for (const topic of topics) {
-    // Two topics sharing an id share a star and a used-date, so one would
+    // Two topics sharing an id share a star, so one would
     // silently mark the other.
     if (seen.has(topic.id)) throw new Error(`duplicate topic id: ${topic.id}`);
     seen.add(topic.id);

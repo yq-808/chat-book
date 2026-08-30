@@ -399,11 +399,6 @@ export default function Pick() {
               card={view.card}
               key={view.card.ref}
               onStar={(ref, starred) => patchCard(ref, { starred })}
-              onUsed={(ref, used) =>
-                patchCard(ref, {
-                  usedAt: used ? new Date().toISOString().slice(0, 10) : undefined,
-                })
-              }
             />
           ) : view && !waiting ? (
             <div className="empty">
@@ -460,10 +455,7 @@ export default function Pick() {
         // Kept, and it earns its line: a tone silently halves the pool, and this
         // is the only thing on screen that says whether you are looking at the
         // whole notebook or a slice of it.
-        <p className="pick-count">
-          {view.pool} to choose from
-          {view.resting > 0 ? ` · ${view.resting} resting` : ""}
-        </p>
+        <p className="pick-count">{view.pool} to choose from</p>
       ) : null}
     </div>
   );

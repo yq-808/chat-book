@@ -1,7 +1,7 @@
 /**
  * Topic references: `pack:warm-ups/coffee-order`.
  *
- * A mark (starred, last used) has to name a topic without holding a copy of it,
+ * A mark (a star) has to name a topic without holding a copy of it,
  * and a topic id is only unique WITHIN its pack — two packs may both sensibly
  * call something `first-job`. The reference is therefore the pack id and the
  * topic id, with a `pack:` prefix kept in the string so an older marks file

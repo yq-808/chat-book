@@ -18,6 +18,11 @@
 # PARSED before it is uploaded. It borrows a token from the active gcloud
 # account because a laptop has no metadata server to ask.
 #
+# The star history goes to Firestore rather than the bucket, and is switched on
+# by `FIRESTORE_PROJECT` below. The database itself is created ONCE by hand (see
+# the README) — creating one is not idempotent and has no business running on
+# every deploy.
+#
 # There is deliberately no way to push `marks/`. Stars and used-dates are
 # written by the deployed app as you tap, so a laptop's copy is always the older
 # one, and pushing it would silently un-star whatever you starred on your phone
@@ -96,10 +101,14 @@ if [ "$deploy" = true ]; then
   fi
 
   echo "==> Deploying $SERVICE from source (this runs Cloud Build; a few minutes)"
+  # `--update-env-vars` MERGES; `--set-env-vars` would replace the whole set and
+  # wipe GCS_BUCKET and IAP_ENABLED, which is the reset this script exists to
+  # avoid. Idempotent, so it is safe on every deploy.
   gcloud run deploy "$SERVICE" \
     --source . \
     --project "$PROJECT" \
     --region "$REGION" \
+    --update-env-vars "FIRESTORE_PROJECT=$PROJECT" \
     --no-allow-unauthenticated
 
   url=$(gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" \

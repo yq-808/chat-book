@@ -7,35 +7,23 @@
  *
  * ## Why it is weighted rather than random
  *
- * Uniform random over a few hundred topics fails in two specific ways, and both
- * were worth code:
+ * Uniform random over a few hundred topics ignores the one thing you know: a
+ * starred topic is one you have already judged good, so it should come up more,
+ * not the same amount.
  *
- *  1. It repeats. Offering the same question to the same people a fortnight
- *     apart is worse than offering nothing, so anything marked used goes to
- *     sleep for {@link COOLDOWN_DAYS}.
- *  2. It ignores what you know works. A starred topic is one you have already
- *     judged good; it should come up more, not the same amount.
+ * The weight is a multiplier rather than a sort, because a sort is a queue: it
+ * would hand out the same highest-scoring topic every time until you starred
+ * something else.
  *
- * The weights are multipliers rather than a sort, because a sort is a queue: it
- * would hand out the same highest-scoring topic every time until you used it.
- *
- * ## Why the cooldown is a weight and not a filter
- *
- * A hard filter empties a small notebook. Someone who has used most of a thin
- * pack this month would get "nothing to say" — which is precisely the state the
- * app exists to prevent. {@link RESTING_WEIGHT} makes a rested topic twenty
- * times less likely instead of impossible, so a thin pool degrades to "you have
- * seen this before" rather than to a blank card.
+ * There was a second effect here — anything marked used slept for six weeks, so
+ * a question would not reach the same people twice. It went with the "Used it"
+ * mark. A repeat is now possible; what stops one WITHIN a sitting is `exclude`,
+ * which is a different and much shorter memory.
  */
 
 import type { ModuleDef, TopicScope } from "../../core/modules.js";
-import { daysSince } from "../../core/marks.js";
 import type { Depth, TopicCard } from "../../types.js";
 import type { PickView } from "./types.js";
-
-/** How long a used topic stays out of rotation. Six weeks: long enough that a
- *  repeat feels like a callback rather than a rerun. */
-export const COOLDOWN_DAYS = 45;
 
 /**
  * The one dimension the picker offers.
@@ -59,10 +47,8 @@ export const TONES: Record<Tone, Depth[]> = {
 export const asTone = (value: string | null | undefined): Tone | undefined =>
   value === "fun" || value === "real" ? value : undefined;
 
-/** Relative weights. Multiplied together. */
+/** How much more often a starred topic comes up. */
 const STARRED_WEIGHT = 3;
-/** A recently-used topic's weight. Not zero — see the note above. */
-const RESTING_WEIGHT = 0.05;
 
 export interface DrawOptions {
   /** Refs already shown in this sitting, so "Next" moves on rather than
@@ -75,7 +61,6 @@ export interface DrawOptions {
   tone?: Tone;
   /** Pin the randomness, for tests and for a shareable link. */
   seed?: number;
-  now?: number;
 }
 
 /**
@@ -96,8 +81,6 @@ export async function draw(
   );
   const all = pools.flatMap((pool) => pool.cards);
 
-  const now = options.now ?? Date.now();
-
   // Null means "every depth". One set built once, so the two passes below cannot
   // drift into filtering differently — which would show a pool count taken from
   // one rule and a card drawn under the other.
@@ -113,8 +96,7 @@ export async function draw(
   const wrapped = candidates.length === 0 && excluded.size > 0 && eligible.length > 0;
   if (wrapped) candidates = eligible;
 
-  const weights = candidates.map((card) => weightOf(card, now));
-  const resting = weights.filter((w) => w < 1).length;
+  const weights = candidates.map(weightOf);
 
   const random = options.seed === undefined ? Math.random : mulberry32(options.seed);
   const card = candidates.length > 0 ? pickWeighted(candidates, weights, random) : null;
@@ -122,7 +104,6 @@ export async function draw(
   return {
     card,
     pool: candidates.length,
-    resting,
     wrapped,
     scope: { pack: scope.pack, depth: options.depth, tone: options.tone },
   };
@@ -136,23 +117,26 @@ function allowedDepths(options: DrawOptions): Set<Depth> | null {
   return null;
 }
 
-/** One card's relative likelihood. Exported for the test that pins the two
- *  effects against each other. */
-export function weightOf(card: TopicCard, now = Date.now()): number {
-  let weight = 1;
-  if (card.starred) weight *= STARRED_WEIGHT;
-
-  const days = daysSince(card.usedAt, now);
-  if (days !== null && days < COOLDOWN_DAYS) weight *= RESTING_WEIGHT;
-
-  return weight;
+/**
+ * One card's relative likelihood.
+ *
+ * One effect left, so this is `card.starred ? 3 : 1` — kept as a named function
+ * because it is where a second one would go, and because `pick.test.ts` pins the
+ * ratio against the actual draw rather than against the arithmetic.
+ *
+ * It took a `now` until the cooldown was removed. That went with it, and so did
+ * `DrawOptions.now`: a clock nothing reads is a parameter every future reader has
+ * to check the emptiness of.
+ */
+export function weightOf(card: TopicCard): number {
+  return card.starred ? STARRED_WEIGHT : 1;
 }
 
 /** Picks one index in proportion to its weight. */
 function pickWeighted<T>(items: T[], weights: number[], random: () => number): T {
   const total = weights.reduce((sum, w) => sum + w, 0);
-  // Every candidate resting at 0.05 still sums above zero, so this only fires if
-  // the list is empty — which the caller has already ruled out.
+  // Every weight is at least 1, so this only fires if the list is empty — which
+  // the caller has already ruled out.
   if (total <= 0) return items[Math.floor(random() * items.length)];
 
   let roll = random() * total;

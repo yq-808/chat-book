@@ -8,8 +8,6 @@ export interface PickView {
   card: TopicCard | null;
   /** How many topics the draw was made from — the "6 to choose from" on screen. */
   pool: number;
-  /** How many of those are resting after recent use. */
-  resting: number;
   /** True when every topic had been seen this sitting and the deck was reshuffled. */
   wrapped: boolean;
   scope: {

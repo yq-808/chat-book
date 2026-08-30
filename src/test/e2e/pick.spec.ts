@@ -113,7 +113,7 @@ test("the picker is a card, a swipe and one dimension — and nothing else", asy
   await page.goto("/");
   await expect(page.locator(".topic .opener")).toBeVisible();
 
-  // Two tone buttons, and the two marks on the card itself. No Back/Next, no
+  // Two tone buttons, and the one mark on the card itself. No Back/Next, no
   // bottom bar, no scope controls: every one of those was chrome around a card
   // that is meant to be the whole of the screen.
   await expect(page.locator(".strip button")).toHaveCount(2);

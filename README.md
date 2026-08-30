@@ -53,10 +53,14 @@ way?*) rather than pressing whoever spoke or naming who is up next.
 Memory lane, Hypotheticals, Deep cuts, Opinions, Work. Eight of them, seventy-odd
 topics, seeded by `pnpm seed`.
 
-**Marks** are the star and "Used it" on the card. Starred topics come up three
-times as often; used ones go to sleep for six weeks, so you don't put the same
-question to the same people twice and look like you weren't listening. Neither
-has a page to visit — a star's whole job is to change what the next swipe deals.
+**The star** is the one mark on the card. Starred topics come up three times as
+often. It has no page to visit — a star's whole job is to change what the next
+swipe deals, and a record of what you starred, which goes to Firestore.
+
+There was a second mark, "Used it", which rested a topic for six weeks so the
+same question would not reach the same people twice. It and its cooldown were
+removed; a repeat is now possible, and what stops one within a single sitting is
+the picker's short memory of what it has already dealt.
 
 ## Running it
 
@@ -224,6 +228,44 @@ Give an S3 access key a policy scoped to that one bucket: `s3:GetObject`,
 `s3:PutObject`, `s3:ListBucket`. That is the whole surface the app uses. The
 deployed copy needs no key at all — its service account is granted
 `objectAdmin` on one bucket and nothing else.
+
+### Star history
+
+Every tap on the star appends one document to **Firestore**: who tapped it (the
+IAP-signed-in Google account), the topic reference with its pack and topic split
+out, whether it was a star or an un-star, and when. Nothing in the app reads it
+back — the picker still weights on `marks/index.json` in the bucket. It is a
+record to do something with later.
+
+Off unless `FIRESTORE_PROJECT` is set, which means off on a laptop and off in
+the test suite. No SDK here either: it is one authenticated POST against the
+REST API, sharing the metadata-server token with the storage driver
+(`src/core/gcp-token.ts`).
+
+A failed write is logged and swallowed. The star is the product; losing a row of
+history is not worth an error in the holder's face mid-conversation.
+
+The user is read from IAP's `x-goog-authenticated-user-email`, and **only** when
+IAP is on — without a proxy in front to sign it, that header is forgeable, so
+off-IAP the app records `APP_USER` (or `local`) instead. `auth.test.ts` pins it.
+
+One-off setup, deliberately not in `deploy.sh` — creating a database is not
+idempotent:
+
+```bash
+gcloud services enable firestore.googleapis.com --project "$PROJECT"
+gcloud firestore databases create --location="$REGION" --project "$PROJECT"
+
+# The Cloud Run service account needs to write to it.
+gcloud projects add-iam-policy-binding "$PROJECT" \
+  --member="serviceAccount:$(gcloud run services describe chat-book \
+    --region "$REGION" --project "$PROJECT" \
+    --format='value(spec.template.spec.serviceAccountName)')" \
+  --role="roles/datastore.user"
+```
+
+`deploy.sh` then passes `FIRESTORE_PROJECT` on every deploy, with
+`--update-env-vars` so the existing `GCS_BUCKET` and `IAP_ENABLED` survive.
 
 ### Access
 

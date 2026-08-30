@@ -11,9 +11,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ModuleDef } from "../../core/modules.js";
 import type { TopicCard } from "../../types.js";
-import { COOLDOWN_DAYS, draw, mulberry32, weightOf } from "./pick.js";
+import { draw, mulberry32, weightOf } from "./pick.js";
 
-const NOW = Date.parse("2026-08-27T12:00:00Z");
 
 /** A card, with only the fields the draw actually looks at. */
 function card(ref: string, over: Partial<TopicCard> = {}): TopicCard {
@@ -35,14 +34,12 @@ const fake = (id: string, cards: TopicCard[]): ModuleDef => ({
   topics: async () => ({ cards }),
 });
 
-const daysAgo = (n: number): string =>
-  new Date(NOW - n * 86_400_000).toISOString().slice(0, 10);
 
 test("draws from every module's contribution", async () => {
   const view = await draw(
     [fake("a", [card("pack:one/x")]), fake("b", [card("pack:two/y")])],
     {},
-    { seed: 1, now: NOW }
+    { seed: 1 }
   );
   assert.equal(view.pool, 2);
   assert.ok(view.card);
@@ -52,7 +49,7 @@ test("a module with no topics() is simply not asked", async () => {
   const view = await draw(
     [{ id: "silent", title: "Silent" }, fake("a", [card("pack:one/x")])],
     {},
-    { seed: 1, now: NOW }
+    { seed: 1 }
   );
   assert.equal(view.pool, 1);
 });
@@ -61,7 +58,7 @@ test("excluded refs are not dealt again", async () => {
   const view = await draw(
     [fake("a", [card("pack:one/x"), card("pack:one/y")])],
     {},
-    { seed: 1, now: NOW, exclude: ["pack:one/x"] }
+    { seed: 1, exclude: ["pack:one/x"] }
   );
   assert.equal(view.card?.ref, "pack:one/y");
   assert.equal(view.wrapped, false);
@@ -73,7 +70,7 @@ test("an exhausted deck reshuffles rather than dealing nothing", async () => {
   const view = await draw(
     [fake("a", [card("pack:one/x")])],
     {},
-    { seed: 1, now: NOW, exclude: ["pack:one/x"] }
+    { seed: 1, exclude: ["pack:one/x"] }
   );
   assert.equal(view.card?.ref, "pack:one/x");
   assert.equal(view.wrapped, true);
@@ -88,7 +85,7 @@ test("depth filters the pool", async () => {
       ]),
     ],
     {},
-    { seed: 1, now: NOW, depth: "deep" }
+    { seed: 1, depth: "deep" }
   );
   assert.equal(view.pool, 1);
   assert.equal(view.card?.ref, "pack:one/deep");
@@ -105,8 +102,8 @@ test("tone groups depths, and the two tones between them are the whole shelf", a
   ];
   const module = fake("a", cards);
 
-  const fun = await draw([module], {}, { seed: 1, now: NOW, tone: "fun" });
-  const real = await draw([module], {}, { seed: 1, now: NOW, tone: "real" });
+  const fun = await draw([module], {}, { seed: 1, tone: "fun" });
+  const real = await draw([module], {}, { seed: 1, tone: "real" });
 
   assert.equal(fun.pool, 1);
   assert.equal(fun.card?.ref, "pack:one/light");
@@ -123,14 +120,14 @@ test("an exact depth beats a tone, so the CLI's finer grade still works", async 
       ]),
     ],
     {},
-    { seed: 1, now: NOW, tone: "real", depth: "deep" }
+    { seed: 1, tone: "real", depth: "deep" }
   );
   assert.equal(view.pool, 1);
   assert.equal(view.card?.ref, "pack:one/deep");
 });
 
 test("an empty notebook deals null rather than throwing", async () => {
-  const view = await draw([fake("a", [])], {}, { seed: 1, now: NOW });
+  const view = await draw([fake("a", [])], {}, { seed: 1 });
   assert.equal(view.card, null);
   assert.equal(view.pool, 0);
   // Not a reshuffle: there was nothing to shuffle. A wrap means "you have seen
@@ -138,22 +135,11 @@ test("an empty notebook deals null rather than throwing", async () => {
   assert.equal(view.wrapped, false);
 });
 
-test("weights rank starred above plain, and rest the used", () => {
-  const plain = weightOf(card("pack:one/a"), NOW);
-  const starred = weightOf(card("pack:one/b", { starred: true }), NOW);
-  const rested = weightOf(card("pack:one/e", { usedAt: daysAgo(3) }), NOW);
-
-  assert.equal(plain, 1);
-  assert.equal(starred, 3);
-  // Rested, not excluded — a small notebook must still deal something.
-  assert.ok(rested > 0 && rested < plain);
-});
-
-test("a topic comes back once the cooldown has passed", () => {
-  const inside = weightOf(card("pack:one/a", { usedAt: daysAgo(COOLDOWN_DAYS - 1) }), NOW);
-  const outside = weightOf(card("pack:one/a", { usedAt: daysAgo(COOLDOWN_DAYS + 1) }), NOW);
-  assert.ok(inside < 1);
-  assert.equal(outside, 1);
+test("a starred topic outweighs a plain one", () => {
+  // The only weight there is. It used to share this test with the cooldown that
+  // rested a used topic; that mark and its weight were both removed.
+  assert.equal(weightOf(card("pack:one/a")), 1);
+  assert.equal(weightOf(card("pack:one/b", { starred: true })), 3);
 });
 
 test("the weighting actually biases the draw, not just the numbers", async () => {
@@ -165,7 +151,7 @@ test("the weighting actually biases the draw, not just the numbers", async () =>
 
   let star = 0;
   for (let seed = 0; seed < 3000; seed++) {
-    const view = await draw([module], {}, { seed, now: NOW });
+    const view = await draw([module], {}, { seed });
     if (view.card?.ref === "pack:one/star") star++;
   }
   const share = star / 3000;

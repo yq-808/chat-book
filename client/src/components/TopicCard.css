@@ -46,8 +46,8 @@
   text-transform: none;
   letter-spacing: 0;
 }
-/* Pushed right, so the star and the "asked before" note share the line rather
-   than costing a row of their own. */
+/* Pushed right, so the star shares the source line rather than costing a row of
+   its own. */
 .topic .from .end {
   margin-left: auto;
   display: flex;
@@ -103,32 +103,15 @@
 }
 
 /*
- * "Used it", beside the star in the card's own top row.
+ * The star, alone in the card's top row.
  *
- * A KNOWN exception to the 44px rule, and the only one besides the star it sits
- * next to. Both are reversible marks — a miss writes something a second tap
- * undoes — where the rule is protecting actions whose cost is attention you do
- * not have. The controls that move you through the deck are still 44, and
- * `phone.spec.ts` holds them there.
+ * The ONE named exception to the 44px rule — it used to be two, before "Used it"
+ * was removed. The rule protects actions whose cost is attention you do not
+ * have, because you are looking at people rather than at the screen; a star is a
+ * reversible mark, so a miss writes something a second tap undoes. Everything
+ * that moves you through the deck is still 44, and `phone.spec.ts` holds it
+ * there.
  */
-.used-btn {
-  min-height: 0;
-  padding: 6px 10px;
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-  border-radius: 999px;
-  box-shadow: none;
-}
-.used-btn.on {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-  background: var(--accent-soft);
-}
-
-/* The star. A button rather than a decoration, so it is 44px in every direction
-   even though the glyph is 17. */
 .star-btn {
   min-height: 0;
   padding: 6px;

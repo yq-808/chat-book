@@ -37,6 +37,32 @@ export function checkIapForwarded(headers: IncomingHttpHeaders): boolean {
   return typeof headers["x-goog-iap-jwt-assertion"] === "string";
 }
 
+/**
+ * Who is making this request, for the star history to record.
+ *
+ * The identity is IAP's: it signs the caller in at the edge with Google and
+ * forwards `x-goog-authenticated-user-email`, which arrives prefixed with the
+ * issuer — `accounts.google.com:someone@example.com`.
+ *
+ * The header is read ONLY when IAP is on, and that restriction is the whole
+ * security of this function. Without IAP in front, nothing stops a caller
+ * setting the header themselves, so trusting it off-IAP would mean any request
+ * could write history under any name. Off-IAP the answer comes from the
+ * configured login instead, and `"local"` when there is not one — which is a
+ * laptop, where there is only one person anyway.
+ */
+export function requestUser(headers: IncomingHttpHeaders): string {
+  if (iapEnabled()) {
+    const raw = headers["x-goog-authenticated-user-email"];
+    if (typeof raw === "string" && raw) {
+      const colon = raw.indexOf(":");
+      const email = colon === -1 ? raw : raw.slice(colon + 1);
+      if (email) return email;
+    }
+  }
+  return appCredentials()?.user ?? "local";
+}
+
 /** Constant-time string equality that also hides length differences. */
 function safeEqual(a: string, b: string): boolean {
   const ha = createHash("sha256").update(a).digest();

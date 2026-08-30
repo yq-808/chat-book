@@ -82,8 +82,6 @@ export interface TopicCard {
   sourceTitle: string;
   sourceEmoji?: string;
   starred: boolean;
-  /** ISO date this was last marked used, when it has been. */
-  usedAt?: string;
 }
 
 /** What `chat-book packs` shows for one pack, without its topics. */

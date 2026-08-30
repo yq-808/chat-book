@@ -27,9 +27,8 @@ export function printPick(view: PickView): void {
     `${card.sourceEmoji ?? "·"} ${card.sourceTitle}`,
     card.topic.depth,
     card.starred ? "★" : null,
-    card.usedAt ? `used ${card.usedAt}` : null,
   ].filter(Boolean);
   console.log(`  ${tags.join("  ·  ")}`);
-  console.log(`  1 of ${view.pool}${view.resting ? ` (${view.resting} resting)` : ""}`);
+  console.log(`  1 of ${view.pool}`);
   console.log(`\n  ${card.ref}\n`);
 }

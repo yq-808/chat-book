@@ -4,8 +4,8 @@
  * Playwright's `webServer` runs this. Nothing here is a test double: it calls
  * `startServer` from `src/server/` exactly as `pnpm dev:api` does, and the only
  * difference is `DATA_DIR` — the storage root, which the seed points at a
- * throwaway directory so the paths that WRITE (a star, a used mark) cannot touch
- * the real notebook.
+ * throwaway directory so the path that WRITES (a star) cannot touch the real
+ * notebook.
  */
 
 import { access } from "node:fs/promises";
