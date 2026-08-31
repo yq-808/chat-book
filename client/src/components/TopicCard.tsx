@@ -64,9 +64,9 @@ export default function TopicCard({ card, onLike }: Props) {
             title={liked ? "Liked — comes up more often" : "Like it"}
             onClick={toggleLike}
           >
-            {/* One glyph for both states, because 👍 has no hollow twin the
-                way ☆ was the hollow twin of ★. The state is carried by
-                colour instead — see `.like-btn` in `TopicCard.css`. */}
+            {/* One glyph for both states: 👍 has no hollow form to switch to,
+                so the state is carried by colour instead — see `.like-btn` in
+                `TopicCard.css`. */}
             👍
           </button>
         </span>

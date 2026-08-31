@@ -13,12 +13,12 @@
  * key still sits in the stored object from before, and is simply not read — the
  * next write drops it, which is the whole of the migration.
  *
- * The like was called a star until it was not, and that rename reaches the
- * stored file: the deployed object still says `starred`. {@link loadMarks}
- * reads that key when `liked` is absent, and the next write puts it back under
- * the new name. Without the fallback the rename is silent data loss — the file
- * is the live record of what the holder has actually tapped, and `pnpm push`
- * deliberately cannot restore it from a laptop.
+ * The like was called a star once, in this object as much as in the code: the
+ * key below was `starred`, and the history collection was `stars`. Both stores
+ * were migrated in place at the rename rather than being read two ways for
+ * ever, so there is no legacy key to fall back to here. The thing to know is
+ * what that costs: a copy of this file taken before the rename reads as empty
+ * rather than as an error, and `pnpm push` deliberately cannot put one back.
  *
  * ## Why one object rather than one per mark
  *
@@ -62,11 +62,8 @@ export function loadMarks(): Promise<Marks> {
     const raw = await getStore().get(KEY);
     if (!raw) return EMPTY;
     try {
-      const parsed = JSON.parse(raw) as Partial<Marks> & { starred?: TopicRef[] };
-      // `starred` is what this key was called before the like was a like. Read,
-      // never written — see the note at the top of the file.
-      const liked = parsed.liked ?? parsed.starred;
-      return { liked: Array.isArray(liked) ? liked : [] };
+      const parsed = JSON.parse(raw) as Partial<Marks>;
+      return { liked: Array.isArray(parsed.liked) ? parsed.liked : [] };
     } catch {
       // A corrupt marks file must not take the notebook down with it. The
       // topics are the content; the marks are a garnish on them.

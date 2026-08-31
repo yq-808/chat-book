@@ -122,7 +122,7 @@
   background: none;
   box-shadow: none;
   /* Off is the same thumb with its colour taken away, on is the thumb as drawn.
-     The star could be hollow; an emoji cannot, so the two states are grey and
+     An emoji has no hollow form to switch to, so the two states are grey and
      not-grey — which is still a difference you can read at arm's length without
      looking straight at it. */
   filter: grayscale(1);
