@@ -4,7 +4,7 @@
  * Playwright's `webServer` runs this. Nothing here is a test double: it calls
  * `startServer` from `src/server/` exactly as `pnpm dev:api` does, and the only
  * difference is `DATA_DIR` — the storage root, which the seed points at a
- * throwaway directory so the path that WRITES (a star) cannot touch the real
+ * throwaway directory so the path that WRITES (a like) cannot touch the real
  * notebook.
  */
 

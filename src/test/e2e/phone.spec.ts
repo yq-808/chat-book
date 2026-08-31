@@ -74,9 +74,9 @@ test("the app is one screen: no bar, and nowhere to navigate to", async ({ page 
 test("the picker's controls clear the 44px minimum", async ({ page }) => {
   await page.goto("/");
   // A miss costs more attention than the whole interaction was worth, because
-  // you are looking at a person rather than at the screen. The star on the card
+  // you are looking at a person rather than at the screen. The like on the card
   // is the one known exception and is excluded on purpose — see the note above
-  // `.star-btn` in `TopicCard.css`.
+  // `.like-btn` in `TopicCard.css`.
   for (const name of ["Fun", "Real"]) {
     const box = await page.getByRole("button", { name, exact: true }).boundingBox();
     expect(box!.height).toBeGreaterThanOrEqual(44);

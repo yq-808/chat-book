@@ -53,7 +53,7 @@ test("refuses a topic with no opener", () => {
 });
 
 test("refuses duplicate topic ids", () => {
-  // Two topics sharing an id share a star, so marking one would
+  // Two topics sharing an id share a like, so marking one would
   // silently mark the other.
   assert.throws(
     () =>

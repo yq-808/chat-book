@@ -72,7 +72,7 @@ export function invalidatePrefix(prefix: string): void {
 /**
  * The cache key namespace, in one place.
  *
- * Shared rather than module-private for one reason: starring a topic changes
+ * Shared rather than module-private for one reason: liking a topic changes
  * what the picker weights AND what `chat-book packs` counts — two modules, one
  * write. A module reaching into a sibling to clear its cache would be a
  * dependency; agreeing on the key namespace here is not.

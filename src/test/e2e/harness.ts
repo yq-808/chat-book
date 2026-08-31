@@ -34,10 +34,10 @@ const PREFIXES = ["packs"];
  * Cleared rather than merely assumed absent: the test process inherits the
  * developer's shell, and a stray `export S3_BUCKET=…` is otherwise the
  * difference between a hermetic run and one that reads — and, when a spec taps a
- * star, WRITES — to real storage.
+ * like, WRITES — to real storage.
  *
  * `FIRESTORE_PROJECT` is here for exactly that reason and one more: the specs
- * tap the star, so a set variable would append a row of junk history to a real
+ * tap the like, so a set variable would append a row of junk history to a real
  * database on every single run.
  */
 const REMOTE_ENV = [

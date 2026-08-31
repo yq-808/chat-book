@@ -13,7 +13,7 @@
  *
  * `marks/` is deliberately skipped. Those are written by the deployed app as you
  * tap, so a laptop's copy is always the older one — pushing it would silently
- * un-star whatever you starred on your phone this week. Same reasoning as the
+ * un-like whatever you liked on your phone this week. Same reasoning as the
  * sibling project refusing to push its locally-captured readings.
  */
 

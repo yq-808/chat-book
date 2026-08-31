@@ -7,7 +7,7 @@
  *
  * One mark, too. There was a second — "Used it", which rested a topic for six
  * weeks — and it is gone along with the cooldown it drove. What is left is the
- * star, whose whole job is to make a topic come up more often.
+ * like, whose whole job is to make a topic come up more often.
  */
 
 import { useState } from "react";
@@ -17,28 +17,28 @@ import "./TopicCard.css";
 
 interface Props {
   card: Card;
-  /** Told when a star lands, so the deck can update the copy it is holding. */
-  onStar?: (ref: string, starred: boolean) => void;
+  /** Told when a like lands, so the deck can update the copy it is holding. */
+  onLike?: (ref: string, liked: boolean) => void;
 }
 
-export default function TopicCard({ card, onStar }: Props) {
-  // Optimistic, because a star is a 200ms round trip and a control that waits
+export default function TopicCard({ card, onLike }: Props) {
+  // Optimistic, because a like is a 200ms round trip and a control that waits
   // for one feels broken. `saving` blocks a double-tap from racing itself; a
-  // failure puts the star back where it was and says so.
-  const [starred, setStarred] = useState(card.starred);
+  // failure puts the like back where it was and says so.
+  const [liked, setLiked] = useState(card.liked);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
 
-  async function toggleStar() {
-    const next = !starred;
-    setStarred(next);
+  async function toggleLike() {
+    const next = !liked;
+    setLiked(next);
     setSaving(true);
     setFailed(false);
     try {
-      await setMark(card.ref, { starred: next });
-      onStar?.(card.ref, next);
+      await setMark(card.ref, { liked: next });
+      onLike?.(card.ref, next);
     } catch {
-      setStarred(!next);
+      setLiked(!next);
       setFailed(true);
     } finally {
       setSaving(false);
@@ -47,7 +47,7 @@ export default function TopicCard({ card, onStar }: Props) {
 
   return (
     <article className="topic" key={card.ref}>
-      {/* Which pack this came from, and the star. One row, because a row of its
+      {/* Which pack this came from, and the like. One row, because a row of its
           own for the mark would be a row taken from the sentence. */}
       <div className="from">
         <span className="emoji" aria-hidden="true">
@@ -57,14 +57,17 @@ export default function TopicCard({ card, onStar }: Props) {
         <span className="end">
           <button
             type="button"
-            className={`star-btn${starred ? " on" : ""}`}
+            className={`like-btn${liked ? " on" : ""}`}
             disabled={saving}
-            aria-pressed={starred}
-            aria-label={starred ? "Remove star" : "Star this topic"}
-            title={starred ? "Starred — comes up more often" : "Star it"}
-            onClick={toggleStar}
+            aria-pressed={liked}
+            aria-label={liked ? "Remove like" : "Like this topic"}
+            title={liked ? "Liked — comes up more often" : "Like it"}
+            onClick={toggleLike}
           >
-            {starred ? "★" : "☆"}
+            {/* One glyph for both states, because 👍 has no hollow twin the
+                way ☆ was the hollow twin of ★. The state is carried by
+                colour instead — see `.like-btn` in `TopicCard.css`. */}
+            👍
           </button>
         </span>
       </div>
@@ -79,7 +82,7 @@ export default function TopicCard({ card, onStar }: Props) {
         </ul>
       ) : null}
 
-      {failed ? <div className="err">Couldn&rsquo;t save that star.</div> : null}
+      {failed ? <div className="err">Couldn&rsquo;t save that like.</div> : null}
     </article>
   );
 }

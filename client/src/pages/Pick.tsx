@@ -360,8 +360,8 @@ export default function Pick() {
   /**
    * Write a mark back into the deck entry that holds it.
    *
-   * Without this, swiping back to a card you starred would show it unstarred:
-   * the deck holds the card as it was dealt, and the star lives on the card.
+   * Without this, swiping back to a card you liked would show it unliked:
+   * the deck holds the card as it was dealt, and the like lives on the card.
    */
   function patchCard(ref: string, change: Partial<Card>) {
     setDeck((current) => ({
@@ -398,7 +398,7 @@ export default function Pick() {
             <TopicCard
               card={view.card}
               key={view.card.ref}
-              onStar={(ref, starred) => patchCard(ref, { starred })}
+              onLike={(ref, liked) => patchCard(ref, { liked })}
             />
           ) : view && !waiting ? (
             <div className="empty">

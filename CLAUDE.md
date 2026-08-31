@@ -73,7 +73,7 @@ ignores it will look fine in review and be wrong in use:
   round the table has stopped being a conversation.
 - **44px minimum on anything tappable**, with one named exception. A miss costs
   more attention than the interaction was worth, because the holder is looking at
-  people. The star is smaller because it is a mark a second tap undoes;
+  people. The like is smaller because it is a mark a second tap undoes;
   everything that moves you through the deck is 44 and `phone.spec.ts` holds it
   there.
 - **Nothing sits behind the words.** The card used to be ruled paper. The lines
@@ -85,7 +85,7 @@ ignores it will look fine in review and be wrong in use:
 Same shape as the sibling `money-diary`, deliberately.
 
 - `src/core/` — storage (`ObjectStore`: local FS, GCS and S3), auth, http, cache,
-  marks, refs, the Firestore star history, and the module contract. Imports no
+  marks, refs, the Firestore like history, and the module contract. Imports no
   module, ever.
 - `src/modules/<id>/` — `pick`, `notebook`, `marks`. Each declares pages, routes,
   CLI commands, and `topics()`. Only `pick` has a page.
@@ -102,7 +102,7 @@ change wants an SDK, that is a signal to look at what it is actually doing.
 ### What was deleted, and why it must not come back
 
 There used to be a shelf you could browse, a page per person holding the topics
-you had ready for them, a starred list, and a bottom bar joining them. All of it
+you had ready for them, a list of what you had liked, and a bottom bar joining them. All of it
 is gone, along with the `friends` module, the `nav` hook on the module contract,
 `/api/modules`, and the per-person scoping protocol that let the picker narrow a
 draw to one person without either module importing the other.
@@ -131,7 +131,7 @@ Three consequences worth knowing before editing `Pick.tsx`:
 
 - **A mark tapped on a card has to be written back into the deck entry**
   (`patchCard`). The deck holds each card as it was DEALT, so without the patch,
-  swiping back shows an empty star and the next tap silently un-stars it.
+  swiping back shows the like switched off and the next tap silently un-likes it.
 - **Dealing must not happen inside a `setDeck` updater.** React runs updaters
   twice under StrictMode; a fetch in one is two requests and a card thrown away
   unseen. `forward` reads `deck` from the closure for exactly this reason.
@@ -203,19 +203,19 @@ worked example**, byte for byte. Two encoding rules bite —
 
 `marks/index.json` is one object, read-modify-write, serialised by an in-process
 queue. That covers a double-tap; it does not cover two instances. The app is
-single-holder by design and the loss would be one star. Don't add a lease for
+single-holder by design and the loss would be one like. Don't add a lease for
 it without a reason.
 
-### A star writes twice, and only one of them matters
+### A like writes twice, and only one of them matters
 
 `marks/index.json` is the live state the picker weights on. `core/firestore.ts`
 appends a second, attributed row to a history **nothing reads** — the user, the
-ref, star or un-star, and when.
+ref, like or un-like, and when.
 
 Three things about it that an edit gets wrong:
 
-- **It cannot fail the star.** `recordStar` never rejects; a bad response is
-  logged and swallowed. The star is the product.
+- **It cannot fail the like.** `recordLike` never rejects; a bad response is
+  logged and swallowed. The like is the product.
 - **It is awaited, not detached.** Fire-and-forget looks obviously right here and
   is wrong: Cloud Run throttles CPU once the response is sent, so a detached
   write may simply not happen. The cost of awaiting is invisible because the card
@@ -227,7 +227,7 @@ Three things about it that an edit gets wrong:
 
 Unset `FIRESTORE_PROJECT` makes the whole thing a no-op, which is what keeps a
 laptop and the e2e run off a real database — `test/e2e/harness.ts` clears it
-alongside the bucket variables, because the specs tap the star.
+alongside the bucket variables, because the specs tap the like.
 
 ### What was removed with "Used it"
 
@@ -241,7 +241,7 @@ line are all gone. Two consequences:
 - **`weightOf` lost its clock**, and `DrawOptions.now` went with it. Nothing read
   it; a parameter nothing reads is one every future reader has to check the
   emptiness of. A stale `used` key still sits in the deployed marks file and is
-  simply never read — the next star write drops it.
+  simply never read — the next like write drops it.
 
 ## Content
 
@@ -253,7 +253,7 @@ There is **no editor in the app**, on purpose: writing a good opener is slow and
 considered; the app's job is instant. Different tools.
 
 `push` never uploads `marks/` — the deployed app writes those as you tap, so a
-laptop copy is always older and would silently un-star things.
+laptop copy is always older and would silently un-like things.
 
 Pack files are validated on read (`parsePack`). The rule: **reject anything that
 would hand the holder a broken card mid-conversation** (no opener, duplicate
@@ -265,7 +265,7 @@ hand-uploaded, so a malformed one is a pack the holder believes is live.
 
 - **A freshly-pushed pack is invisible for up to 10 minutes.** That is the read
   cache. `?fresh=1` on any URL drops it.
-- **Optimistic writes.** The star updates the UI before the POST lands. Any e2e spec that taps one must `waitForResponse` before navigating —
+- **Optimistic writes.** The like updates the UI before the POST lands. Any e2e spec that taps one must `waitForResponse` before navigating —
   asserting the label only proves the optimistic update ran, and `goto` aborts
   the request.
 - **The e2e store is shared across the whole run** and both projects run every

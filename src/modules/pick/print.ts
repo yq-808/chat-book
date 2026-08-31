@@ -26,7 +26,7 @@ export function printPick(view: PickView): void {
   const tags = [
     `${card.sourceEmoji ?? "·"} ${card.sourceTitle}`,
     card.topic.depth,
-    card.starred ? "★" : null,
+    card.liked ? "👍" : null,
   ].filter(Boolean);
   console.log(`  ${tags.join("  ·  ")}`);
   console.log(`  1 of ${view.pool}`);

@@ -78,7 +78,7 @@ export function parsePack(raw: string, id: string): Pack {
   const topics = body.topics.map((topic, i) => parseTopic(topic, `topics[${i}]`));
   const seen = new Set<string>();
   for (const topic of topics) {
-    // Two topics sharing an id share a star, so one would
+    // Two topics sharing an id share a like, so one would
     // silently mark the other.
     if (seen.has(topic.id)) throw new Error(`duplicate topic id: ${topic.id}`);
     seen.add(topic.id);
@@ -129,7 +129,7 @@ export const cardsOf = (pack: Pack): TopicCard[] =>
     sourceId: pack.id,
     sourceTitle: pack.title,
     sourceEmoji: pack.emoji,
-    starred: false,
+    liked: false,
   }));
 
 /** Every pack topic in the store, marks applied. The picker's contribution. */
@@ -141,7 +141,7 @@ export async function allPackCards(): Promise<TopicCard[]> {
 /** The shelf. */
 export async function shelfView(): Promise<ShelfView> {
   const [{ packs, problems }, marks] = await Promise.all([loadPacks(), loadMarks()]);
-  const starred = new Set(marks.starred);
+  const liked = new Set(marks.liked);
 
   const summaries: PackSummary[] = packs.map((pack) => ({
     id: pack.id,
@@ -149,7 +149,7 @@ export async function shelfView(): Promise<ShelfView> {
     blurb: pack.blurb,
     emoji: pack.emoji,
     count: pack.topics.length,
-    starred: pack.topics.filter((t) => starred.has(refOf(pack.id, t.id))).length,
+    liked: pack.topics.filter((t) => liked.has(refOf(pack.id, t.id))).length,
   }));
 
   return { packs: summaries, problems };

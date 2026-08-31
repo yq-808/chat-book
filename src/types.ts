@@ -64,7 +64,7 @@ export interface Pack {
  * Where a topic came from.
  *
  * Serialised as `pack:warm-ups/coffee-order` and used as the mark key, so a
- * topic can be starred without the marks file having to hold a copy of it.
+ * topic can be liked without the marks file having to hold a copy of it.
  * Parsed by `refOf` / `parseRef` in `core/refs.ts` — never by hand, because a
  * `/` in an id would otherwise split in the wrong place.
  */
@@ -81,7 +81,7 @@ export interface TopicCard {
   /** "Warm-ups". What the card is labelled with. */
   sourceTitle: string;
   sourceEmoji?: string;
-  starred: boolean;
+  liked: boolean;
 }
 
 /** What `chat-book packs` shows for one pack, without its topics. */
@@ -91,6 +91,6 @@ export interface PackSummary {
   blurb: string;
   emoji: string;
   count: number;
-  /** How many of this pack's topics are starred. */
-  starred: number;
+  /** How many of this pack's topics are liked. */
+  liked: number;
 }

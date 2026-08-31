@@ -8,7 +8,7 @@ the first answer runs dry. Swipe up for the next one, down for the one before �
 the card follows your thumb and goes when you let it go.
 
 ```
-🛟 RESCUE                            USED IT   ☆
+🛟 RESCUE                                     👍
 
 Anything from this week that's still
 on your mind?
@@ -53,9 +53,9 @@ way?*) rather than pressing whoever spoke or naming who is up next.
 Memory lane, Hypotheticals, Deep cuts, Opinions, Work. Eight of them, seventy-odd
 topics, seeded by `pnpm seed`.
 
-**The star** is the one mark on the card. Starred topics come up three times as
-often. It has no page to visit — a star's whole job is to change what the next
-swipe deals, and a record of what you starred, which goes to Firestore.
+**The like** is the one mark on the card. Liked topics come up three times as
+often. It has no page to visit — a like's whole job is to change what the next
+swipe deals, and a record of what you liked, which goes to Firestore.
 
 There was a second mark, "Used it", which rested a topic for six weeks so the
 same question would not reach the same people twice. It and its cooldown were
@@ -116,7 +116,7 @@ Notes on the shape:
   needs translating into words while five people are looking at you, it has
   failed.
 - **`id` comes from the filename**, not the body — the file's location is what
-  every star is keyed on.
+  every like is keyed on.
 - **`depth`** is `light` / `medium` / `deep`. Unstated means `medium`. The phone
   offers two buttons over the three: Fun draws `light`, Real draws `medium` and
   `deep`, so nothing falls between them. `--depth` still takes the exact grade.
@@ -195,7 +195,7 @@ Weaker than IAP, and the reason the choice is deliberate rather than defaulted.
 
 `pnpm push` never uploads `marks/`. Those are written by the deployed app as you
 tap, so a laptop's copy is always the older one — pushing it would silently
-un-star whatever you starred on your phone this week.
+un-like whatever you liked on your phone this week.
 
 A freshly-pushed pack is invisible for up to ten minutes (the read cache). Add
 `?fresh=1` to any URL to drop it immediately.
@@ -211,7 +211,7 @@ Three drivers behind one `ObjectStore` interface, chosen by environment:
 | `S3_BUCKET` | S3 or anything S3-compatible, on a key pair |
 
 Both buckets set is an error rather than a preference: one of them holds the
-stars you have been tapping and the other does not, so choosing silently would
+likes you have been tapping and the other does not, so choosing silently would
 decide which of your two notebooks is the real one.
 
 Neither driver uses an SDK. GCS is a handful of authenticated calls against the
@@ -229,11 +229,11 @@ Give an S3 access key a policy scoped to that one bucket: `s3:GetObject`,
 deployed copy needs no key at all — its service account is granted
 `objectAdmin` on one bucket and nothing else.
 
-### Star history
+### Like history
 
-Every tap on the star appends one document to **Firestore**: who tapped it (the
+Every tap on the like appends one document to **Firestore**: who tapped it (the
 IAP-signed-in Google account), the topic reference with its pack and topic split
-out, whether it was a star or an un-star, and when. Nothing in the app reads it
+out, whether it was a like or an un-like, and when. Nothing in the app reads it
 back — the picker still weights on `marks/index.json` in the bucket. It is a
 record to do something with later.
 
@@ -242,7 +242,7 @@ the test suite. No SDK here either: it is one authenticated POST against the
 REST API, sharing the metadata-server token with the storage driver
 (`src/core/gcp-token.ts`).
 
-A failed write is logged and swallowed. The star is the product; losing a row of
+A failed write is logged and swallowed. The like is the product; losing a row of
 history is not worth an error in the holder's face mid-conversation.
 
 The user is read from IAP's `x-goog-authenticated-user-email`, and **only** when
@@ -271,7 +271,7 @@ gcloud projects add-iam-policy-binding "$PROJECT" \
 
 Set `IAP_ENABLED=true` (behind Identity-Aware Proxy) or `APP_PASSWORD`. On Cloud
 Run the server **refuses to start** with neither. It is your notebook and the
-stars in it are a record of what you have actually said to people; that is not
+likes in it are a record of what you have actually said to people; that is not
 something to leave open to the internet because a flag was easy to forget.
 
 ## How it's put together
@@ -299,7 +299,7 @@ deals from what comes back, which is why switching one off is safe rather than a
 special case.
 
 The app used to be larger: a shelf you could browse, a page per person with the
-topics you had ready for them, a list of everything you had starred. All of it
+topics you had ready for them, a list of everything you had liked. All of it
 is gone, and the deletion is the feature — every one of those was a destination
 on a screen whose whole job is to hand you one sentence before a silence sets in.
 

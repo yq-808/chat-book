@@ -38,7 +38,7 @@ export function checkIapForwarded(headers: IncomingHttpHeaders): boolean {
 }
 
 /**
- * Who is making this request, for the star history to record.
+ * Who is making this request, for the like history to record.
  *
  * The identity is IAP's: it signs the caller in at the edge with Google and
  * forwards `x-goog-authenticated-user-email`, which arrives prefixed with the

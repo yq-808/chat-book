@@ -18,14 +18,14 @@
 # PARSED before it is uploaded. It borrows a token from the active gcloud
 # account because a laptop has no metadata server to ask.
 #
-# The star history goes to Firestore rather than the bucket, and is switched on
+# The like history goes to Firestore rather than the bucket, and is switched on
 # by `FIRESTORE_PROJECT` below. The database itself is created ONCE by hand (see
 # the README) — creating one is not idempotent and has no business running on
 # every deploy.
 #
-# There is deliberately no way to push `marks/`. Stars and used-dates are
+# There is deliberately no way to push `marks/`. Likes and used-dates are
 # written by the deployed app as you tap, so a laptop's copy is always the older
-# one, and pushing it would silently un-star whatever you starred on your phone
+# one, and pushing it would silently un-like whatever you liked on your phone
 # this week. `src/cli/push.ts` skips the prefix for the same reason.
 #
 # Usage:

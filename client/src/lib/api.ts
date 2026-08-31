@@ -39,15 +39,15 @@ export async function getPick(query: PickQuery = {}): Promise<PickView> {
 }
 
 /**
- * Star a topic, or unstar it.
+ * Like a topic, or unlike it.
  *
  * The only mark there is — "Used it" and the six-week cooldown behind it were
  * removed. Nothing lists marks, so the answer is an acknowledgement and the
- * caller wants only that it landed: the star on the card has already moved.
+ * caller wants only that it landed: the like on the card has already moved.
  */
 export async function setMark(
   ref: string,
-  change: { starred: boolean }
+  change: { liked: boolean }
 ): Promise<void> {
   const res = await fetch("/api/marks", {
     method: "POST",

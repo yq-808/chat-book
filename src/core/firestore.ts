@@ -1,8 +1,8 @@
 /**
- * The star history: an append-only record of what was starred, by whom.
+ * The like history: an append-only record of what was liked, by whom.
  *
- * Write-only, and nothing in the app reads it back. Every tap on the star — a
- * star AND an un-star, since changing your mind is history too — appends one
+ * Write-only, and nothing in the app reads it back. Every tap on the like — a
+ * like AND an un-like, since changing your mind is history too — appends one
  * document. What it is FOR is deliberately not decided here: it is the record to
  * do something with later, and the picker still weights on `marks/index.json`
  * exactly as it did before.
@@ -19,9 +19,9 @@
  * what keeps a laptop and the e2e run hermetic — `test/e2e/harness.ts` clears
  * both variables for the same reason it clears the bucket ones.
  *
- * ## A failed write must never fail a star
+ * ## A failed write must never fail a like
  *
- * {@link recordStar} resolves whatever happens. The star is the product; this is
+ * {@link recordLike} resolves whatever happens. The like is the product; this is
  * a side-record of it, and losing a row of history is not worth showing the
  * holder an error mid-conversation over.
  */
@@ -32,18 +32,18 @@ import { parseRef } from "./refs.js";
 const BASE = "https://firestore.googleapis.com/v1";
 
 /** Where the history goes. One collection, one document per tap. */
-const COLLECTION = "stars";
+const COLLECTION = "likes";
 
 /** Firestore's typed-value wire format. Only the three types this writes. */
 type Value = { stringValue: string } | { booleanValue: boolean } | { timestampValue: string };
 
-export interface StarEvent {
+export interface LikeEvent {
   /** Who tapped it — see `requestUser` in `core/auth.ts`. */
   user: string;
   /** The full topic reference, `pack:<id>/<topic>`. */
   ref: string;
-  /** True for a star, false for an un-star. */
-  starred: boolean;
+  /** True for a like, false for an un-like. */
+  liked: boolean;
   at: Date;
 }
 
@@ -67,11 +67,11 @@ export function documentsUrl(
  *
  * `pack` and `topic` are split out with `parseRef` rather than left for a later
  * reader to re-derive: Firestore cannot query a substring, so a question like
- * "which pack gets starred most" would otherwise mean reading every document.
+ * "which pack gets liked most" would otherwise mean reading every document.
  * A ref that will not parse still records — the raw string is the useful part,
  * and the route has already validated it anyway.
  */
-export function encodeStar(event: StarEvent): { fields: Record<string, Value> } {
+export function encodeLike(event: LikeEvent): { fields: Record<string, Value> } {
   const parsed = parseRef(event.ref);
   return {
     fields: {
@@ -79,21 +79,21 @@ export function encodeStar(event: StarEvent): { fields: Record<string, Value> } 
       ref: { stringValue: event.ref },
       pack: { stringValue: parsed?.sourceId ?? "" },
       topic: { stringValue: parsed?.topicId ?? "" },
-      starred: { booleanValue: event.starred },
+      liked: { booleanValue: event.liked },
       at: { timestampValue: event.at.toISOString() },
     },
   };
 }
 
 /**
- * Appends one star event. Never rejects.
+ * Appends one like event. Never rejects.
  *
  * Awaited by its caller rather than left detached, because Cloud Run throttles
  * CPU once the response is sent and a fire-and-forget write can simply not
- * happen. The cost is invisible: the star's POST is already off the render path,
+ * happen. The cost is invisible: the like's POST is already off the render path,
  * since the card moves optimistically.
  */
-export async function recordStar(event: StarEvent): Promise<void> {
+export async function recordLike(event: LikeEvent): Promise<void> {
   const project = process.env.FIRESTORE_PROJECT?.trim();
   if (!project) return;
 
@@ -105,11 +105,11 @@ export async function recordStar(event: StarEvent): Promise<void> {
         ...(await authHeader()),
         "content-type": "application/json; charset=utf-8",
       },
-      body: JSON.stringify(encodeStar(event)),
+      body: JSON.stringify(encodeLike(event)),
     });
     if (!response.ok) {
       console.error(
-        `[history] star write failed (${response.status}): ${await safeText(response)}`
+        `[history] like write failed (${response.status}): ${await safeText(response)}`
       );
     }
   } catch (error) {

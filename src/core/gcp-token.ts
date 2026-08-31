@@ -2,7 +2,7 @@
  * An access token for the Google APIs this app talks to.
  *
  * Two callers now — `storage/gcs.ts` for the bucket and `firestore.ts` for the
- * star history — which is why this is a file rather than a private method on the
+ * like history — which is why this is a file rather than a private method on the
  * storage driver, where it used to live. One cache serves both: the Cloud Run
  * runtime service account's token is `cloud-platform`-scoped, so the same string
  * authenticates Storage and Firestore alike.

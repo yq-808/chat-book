@@ -8,11 +8,11 @@
  * ## Why it is weighted rather than random
  *
  * Uniform random over a few hundred topics ignores the one thing you know: a
- * starred topic is one you have already judged good, so it should come up more,
+ * liked topic is one you have already judged good, so it should come up more,
  * not the same amount.
  *
  * The weight is a multiplier rather than a sort, because a sort is a queue: it
- * would hand out the same highest-scoring topic every time until you starred
+ * would hand out the same highest-scoring topic every time until you liked
  * something else.
  *
  * There was a second effect here — anything marked used slept for six weeks, so
@@ -47,8 +47,8 @@ export const TONES: Record<Tone, Depth[]> = {
 export const asTone = (value: string | null | undefined): Tone | undefined =>
   value === "fun" || value === "real" ? value : undefined;
 
-/** How much more often a starred topic comes up. */
-const STARRED_WEIGHT = 3;
+/** How much more often a liked topic comes up. */
+const LIKED_WEIGHT = 3;
 
 export interface DrawOptions {
   /** Refs already shown in this sitting, so "Next" moves on rather than
@@ -120,7 +120,7 @@ function allowedDepths(options: DrawOptions): Set<Depth> | null {
 /**
  * One card's relative likelihood.
  *
- * One effect left, so this is `card.starred ? 3 : 1` — kept as a named function
+ * One effect left, so this is `card.liked ? 3 : 1` — kept as a named function
  * because it is where a second one would go, and because `pick.test.ts` pins the
  * ratio against the actual draw rather than against the arithmetic.
  *
@@ -129,7 +129,7 @@ function allowedDepths(options: DrawOptions): Set<Depth> | null {
  * to check the emptiness of.
  */
 export function weightOf(card: TopicCard): number {
-  return card.starred ? STARRED_WEIGHT : 1;
+  return card.liked ? LIKED_WEIGHT : 1;
 }
 
 /** Picks one index in proportion to its weight. */

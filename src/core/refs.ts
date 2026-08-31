@@ -1,7 +1,7 @@
 /**
  * Topic references: `pack:warm-ups/coffee-order`.
  *
- * A mark (a star) has to name a topic without holding a copy of it,
+ * A mark (a like) has to name a topic without holding a copy of it,
  * and a topic id is only unique WITHIN its pack — two packs may both sensibly
  * call something `first-job`. The reference is therefore the pack id and the
  * topic id, with a `pack:` prefix kept in the string so an older marks file
@@ -10,7 +10,7 @@
  * Parsing is here rather than inline at each call site because the naive split
  * is wrong: ids may contain `/` (nothing forbids it), so the topic id is
  * everything after the FIRST slash, not the last segment. Getting that backwards
- * silently mis-keys a mark, which shows up as a star that will not stick.
+ * silently mis-keys a mark, which shows up as a like that will not stick.
  */
 
 export interface ParsedRef {

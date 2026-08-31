@@ -119,7 +119,7 @@ test("the picker is a card, a swipe and one dimension — and nothing else", asy
   await expect(page.locator(".strip button")).toHaveCount(2);
   await expect(page.locator(".pick-actions")).toHaveCount(0);
   await expect(page.locator("nav.bar")).toHaveCount(0);
-  // And nowhere else to go. The shelf, the people and the starred list were all
+  // And nowhere else to go. The shelf, the people and the list of likes were all
   // one link from here; the link went with the pages, and this is what stops it
   // growing back one destination at a time.
   await expect(page.locator("a")).toHaveCount(0);
@@ -167,39 +167,39 @@ test("changing the tone starts the deck again", async ({ page }) => {
   expect(await atFirstCard(page)).toBe(true);
 });
 
-test("a star tapped on the picker survives going back to the card", async ({ page }) => {
+test("a like tapped on the picker survives going back to the card", async ({ page }) => {
   // Two claims in one pass, because the store is shared across the whole run and
-  // both projects run every spec: a spec that toggled a star would race its own
+  // both projects run every spec: a spec that toggled a like would race its own
   // twin, so this one only ever SETS.
   //
   // The second claim is the one the deck introduces. It holds each card as it
   // was DEALT, so a mark tapped on one has to be written back into the entry —
-  // otherwise swiping back shows an empty star, and the next tap silently
-  // un-stars what you starred.
+  // otherwise swiping back shows the like switched off, and the next tap
+  // silently un-likes what you liked.
   await page.goto("/");
-  const star = page.locator(".topic .star-btn");
+  const like = page.locator(".topic .like-btn");
 
-  if ((await star.getAttribute("aria-pressed")) === "false") {
-    // The star fills optimistically, so waiting for the response — not the
+  if ((await like.getAttribute("aria-pressed")) === "false") {
+    // The like lights up optimistically, so waiting for the response — not the
     // label — is what makes this a real claim. See the note in `saved.spec.ts`.
     const saved = page.waitForResponse(
       (res) => res.url().includes("/api/marks") && res.request().method() === "POST"
     );
-    await star.click();
+    await like.click();
     await saved;
   }
-  await expect(star).toHaveAttribute("aria-pressed", "true");
+  await expect(like).toHaveAttribute("aria-pressed", "true");
 
   // `nextLanded`, not `next`: at the end of the deck forward is a request, and
   // going back before it lands leaves the deck to arrive a moment later on a
-  // DIFFERENT card — whose star is correctly empty, and whose empty star reads
+  // DIFFERENT card — whose like is correctly off, and whose off like reads
   // exactly like the bug this test is here to catch.
   await nextLanded(page);
   await back(page);
-  await expect(page.locator(".topic .star-btn")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".topic .like-btn")).toHaveAttribute("aria-pressed", "true");
 
   // No reload check here any more: with no scope control, a reload deals a
-  // random card out of six rather than the one that was starred. That the mark
+  // random card out of six rather than the one that was liked. That the mark
   // reached the store is `saved.spec.ts`'s claim, made against a page that lists
   // what was actually written.
 });

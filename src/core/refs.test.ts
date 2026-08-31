@@ -11,7 +11,7 @@ test("round-trips a reference", () => {
 test("a topic id containing a slash survives the round trip", () => {
   // The case the naive `split('/')` gets wrong. Nothing forbids a slash in a
   // topic id, and splitting on the LAST one silently mis-keys the mark — which
-  // shows up as a star that will not stick, with no error anywhere.
+  // shows up as a like that will not stick, with no error anywhere.
   const ref = refOf("memory-lane", "2019/the-flat");
   assert.deepEqual(parseRef(ref), { sourceId: "memory-lane", topicId: "2019/the-flat" });
 });

@@ -3,7 +3,7 @@
  *
  * The one claim worth a test here is a security claim: the identity header is
  * read ONLY behind IAP. Off-IAP nothing stops a caller sending it themselves, so
- * a build that trusted it everywhere would let any request write star history
+ * a build that trusted it everywhere would let any request write like history
  * under anybody's name — and would pass every other kind of check, because the
  * happy path is identical.
  */

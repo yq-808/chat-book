@@ -9,8 +9,8 @@ export function printShelf(view: ShelfView, packs: Pack[]): void {
   } else {
     console.log("");
     for (const pack of view.packs) {
-      const stars = pack.starred > 0 ? `  ★${pack.starred}` : "";
-      console.log(`  ${pack.emoji}  ${pack.title}  (${pack.count})${stars}`);
+      const likes = pack.liked > 0 ? `  👍${pack.liked}` : "";
+      console.log(`  ${pack.emoji}  ${pack.title}  (${pack.count})${likes}`);
       if (pack.blurb) console.log(`      ${pack.blurb}`);
     }
     const total = packs.reduce((sum, p) => sum + p.topics.length, 0);

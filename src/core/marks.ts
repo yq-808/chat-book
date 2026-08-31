@@ -1,17 +1,24 @@
 /**
- * What you have starred.
+ * What you have liked.
  *
  * Cross-cutting rather than a module's own business: two modules render marks
  * (the picker weights on them, `chat-book packs` counts them) and one writes
  * them. Putting the store shape here means the `marks` module is only an HTTP
  * surface over it, and neither of the other two has to import that module to
- * show a filled-in star.
+ * show a like that is already on.
  *
  * There used to be a second mark — "Used it", which rested a topic for six weeks
  * so the same question would not reach the same people twice. It and the
- * cooldown it drove were removed; the star is the only mark there is. A `used`
+ * cooldown it drove were removed; the like is the only mark there is. A `used`
  * key still sits in the stored object from before, and is simply not read — the
  * next write drops it, which is the whole of the migration.
+ *
+ * The like was called a star until it was not, and that rename reaches the
+ * stored file: the deployed object still says `starred`. {@link loadMarks}
+ * reads that key when `liked` is absent, and the next write puts it back under
+ * the new name. Without the fallback the rename is silent data loss — the file
+ * is the live record of what the holder has actually tapped, and `pnpm push`
+ * deliberately cannot restore it from a laptop.
  *
  * ## Why one object rather than one per mark
  *
@@ -24,10 +31,10 @@
  *
  * The cost is that a write is read-modify-write, so two of them racing lose one.
  * {@link writeQueue} serialises the writes this process makes, which covers the
- * case that actually happens — a double-tap on the star, or two stars landing
+ * case that actually happens — a double-tap on the like, or two likes landing
  * together. It does NOT cover two instances writing at once; the app is
  * single-holder by design (see `core/auth.ts`), and the loss if it ever happened
- * is one star, recoverable by tapping it again.
+ * is one like, recoverable by tapping it again.
  */
 
 import { CACHE, cached, invalidatePrefix } from "./cache.js";
@@ -37,17 +44,17 @@ import type { TopicCard, TopicRef } from "../types.js";
 const KEY = "marks/index.json";
 
 export interface Marks {
-  /** Refs you have starred, newest first. */
-  starred: TopicRef[];
+  /** Refs you have liked, newest first. */
+  liked: TopicRef[];
 }
 
-const EMPTY: Marks = { starred: [] };
+const EMPTY: Marks = { liked: [] };
 
 /**
  * The current marks, cached.
  *
  * A missing object is an empty set, not an error: a fresh bucket has never been
- * written to, and refusing to render the notebook until someone has starred
+ * written to, and refusing to render the notebook until someone has liked
  * something would be an odd way to open.
  */
 export function loadMarks(): Promise<Marks> {
@@ -55,8 +62,11 @@ export function loadMarks(): Promise<Marks> {
     const raw = await getStore().get(KEY);
     if (!raw) return EMPTY;
     try {
-      const parsed = JSON.parse(raw) as Partial<Marks>;
-      return { starred: Array.isArray(parsed.starred) ? parsed.starred : [] };
+      const parsed = JSON.parse(raw) as Partial<Marks> & { starred?: TopicRef[] };
+      // `starred` is what this key was called before the like was a like. Read,
+      // never written — see the note at the top of the file.
+      const liked = parsed.liked ?? parsed.starred;
+      return { liked: Array.isArray(liked) ? liked : [] };
     } catch {
       // A corrupt marks file must not take the notebook down with it. The
       // topics are the content; the marks are a garnish on them.
@@ -86,17 +96,17 @@ function update(change: (marks: Marks) => Marks): Promise<Marks> {
   return next;
 }
 
-/** Stars or unstars one topic. */
-export const setStarred = (ref: TopicRef, starred: boolean): Promise<Marks> =>
+/** Likes or unlikes one topic. */
+export const setLiked = (ref: TopicRef, liked: boolean): Promise<Marks> =>
   update((marks) => ({
     ...marks,
-    starred: starred
-      ? [ref, ...marks.starred.filter((r) => r !== ref)]
-      : marks.starred.filter((r) => r !== ref),
+    liked: liked
+      ? [ref, ...marks.liked.filter((r) => r !== ref)]
+      : marks.liked.filter((r) => r !== ref),
   }));
 
-/** Applies stars to freshly-built cards. */
+/** Applies likes to freshly-built cards. */
 export function decorate(cards: TopicCard[], marks: Marks): TopicCard[] {
-  const starred = new Set(marks.starred);
-  return cards.map((card) => ({ ...card, starred: starred.has(card.ref) }));
+  const liked = new Set(marks.liked);
+  return cards.map((card) => ({ ...card, liked: liked.has(card.ref) }));
 }

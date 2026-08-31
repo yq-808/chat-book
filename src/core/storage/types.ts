@@ -3,7 +3,7 @@
  *
  * Object storage is the lowest common denominator between a local filesystem
  * and a cloud bucket: a flat namespace of keys holding opaque blobs. Everything
- * the notebook needs — read a pack, list them, save which topics are starred —
+ * the notebook needs — read a pack, list them, save which topics are liked —
  * reduces to put / get / list over string keys, so that is all this interface
  * exposes.
  *
@@ -12,7 +12,7 @@
  */
 export interface ObjectStore {
   /** Writes `body` at `key`, overwriting. Must throw on failure — a dropped
-   * write silently loses a star the holder just tapped. */
+   * write silently loses a like the holder just tapped. */
   put(key: string, body: string): Promise<void>;
 
   /** Reads the object at `key`, or `null` if it does not exist. Other errors

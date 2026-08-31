@@ -22,7 +22,7 @@ function card(ref: string, over: Partial<TopicCard> = {}): TopicCard {
     topic: { id: topicId, opener: `opener ${topicId}`, depth: "medium" },
     sourceId,
     sourceTitle: sourceId,
-    starred: false,
+    liked: false,
     ...over,
   };
 }
@@ -135,27 +135,27 @@ test("an empty notebook deals null rather than throwing", async () => {
   assert.equal(view.wrapped, false);
 });
 
-test("a starred topic outweighs a plain one", () => {
+test("a liked topic outweighs a plain one", () => {
   // The only weight there is. It used to share this test with the cooldown that
   // rested a used topic; that mark and its weight were both removed.
   assert.equal(weightOf(card("pack:one/a")), 1);
-  assert.equal(weightOf(card("pack:one/b", { starred: true })), 3);
+  assert.equal(weightOf(card("pack:one/b", { liked: true })), 3);
 });
 
 test("the weighting actually biases the draw, not just the numbers", async () => {
-  // Three thousand draws over one starred card and one plain one. The starred
+  // Three thousand draws over one liked card and one plain one. The liked
   // card is weighted 3:1, so anything near 50/50 means the weights are computed
   // and then ignored — which is exactly the bug a per-card unit test cannot
   // catch.
-  const module = fake("a", [card("pack:one/plain"), card("pack:one/star", { starred: true })]);
+  const module = fake("a", [card("pack:one/plain"), card("pack:one/like", { liked: true })]);
 
-  let star = 0;
+  let like = 0;
   for (let seed = 0; seed < 3000; seed++) {
     const view = await draw([module], {}, { seed });
-    if (view.card?.ref === "pack:one/star") star++;
+    if (view.card?.ref === "pack:one/like") like++;
   }
-  const share = star / 3000;
-  assert.ok(share > 0.7 && share < 0.8, `starred share was ${share.toFixed(3)}, expected ~0.75`);
+  const share = like / 3000;
+  assert.ok(share > 0.7 && share < 0.8, `liked share was ${share.toFixed(3)}, expected ~0.75`);
 });
 
 test("the seeded RNG is deterministic and in range", () => {
