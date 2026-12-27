@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+scripts/*.env
 data/
 
 # Reproduced inside the build, or irrelevant to it.

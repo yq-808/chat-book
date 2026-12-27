@@ -19,13 +19,17 @@ on your mind?
 
    swipe up for the next one · down to go back
 
-            ( Fun )    ( Real )
+        ( Fun )   ( Real )   ( 🎙 Listen )
 ```
 
-A card and two buttons, and that is the whole app. One screen: no tabs, no Back
-and Next, no menu, nowhere else to go — you swipe, the way you already swipe
-everything else. Fun draws the light ones and Real draws the rest, so between
-them they are still the whole notebook.
+A card and one bottom strip, and that is the whole app. One screen: no tabs, no
+Back and Next, no menu, nowhere else to go — you swipe, the way you already
+swipe everything else. Fun draws the light ones and Real draws the rest, so
+between them they are still the whole notebook.
+
+Tap **Listen** while friends are chatting, tap again when you want an idea, and
+AI listens to the snippet and weaves three ready-to-read-aloud next topics right
+into the same swipeable deck — matching whatever language the table is speaking.
 
 On a laptop the arrow keys do what the swipe does.
 

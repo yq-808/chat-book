@@ -29,6 +29,10 @@
   border-left: 2px solid color-mix(in srgb, var(--margin-red) 55%, transparent);
 }
 
+.topic.from-ai {
+  border-left-color: color-mix(in srgb, var(--accent) 65%, transparent);
+}
+
 /* The source line: which pack this came from. */
 .topic .from {
   display: flex;
@@ -41,10 +45,21 @@
   color: var(--ink-faint);
   margin-bottom: var(--s2);
 }
+.topic.from-ai .from {
+  text-transform: none;
+  letter-spacing: 0.01em;
+}
+.topic .from .source {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .topic .from .emoji {
   font-size: 14px;
   text-transform: none;
   letter-spacing: 0;
+  flex: none;
 }
 /* Pushed right, so the like shares the source line rather than costing a row of
    its own. */
@@ -53,8 +68,17 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: none;
   text-transform: none;
   letter-spacing: 0;
+}
+.topic .ai-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 2px 7px;
+  border-radius: 999px;
 }
 
 .topic .opener {

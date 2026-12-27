@@ -10,3 +10,4 @@
 export type { Topic, TopicCard, Depth } from "../../../src/types";
 export type { PickView } from "../../../src/modules/pick/types";
 export type { Tone } from "../../../src/modules/pick/pick";
+export type { ListenSuggestResponse, ListenTone } from "../../../src/modules/listen/types";

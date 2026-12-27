@@ -14,5 +14,6 @@ import type { ModuleDef } from "../core/modules.js";
 import { pickModule } from "./pick/module.js";
 import { notebookModule } from "./notebook/module.js";
 import { marksModule } from "./marks/module.js";
+import { listenModule } from "./listen/module.js";
 
-export const ALL_MODULES: ModuleDef[] = [pickModule, notebookModule, marksModule];
+export const ALL_MODULES: ModuleDef[] = [pickModule, notebookModule, marksModule, listenModule];

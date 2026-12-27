@@ -109,14 +109,14 @@ test("going back from the first card stays on it rather than dealing", async ({ 
   expect(await atFirstCard(page)).toBe(false);
 });
 
-test("the picker is a card, a swipe and one dimension — and nothing else", async ({ page }) => {
+test("the picker is a card, a swipe and one bottom strip — and nothing else", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator(".topic .opener")).toBeVisible();
 
-  // Two tone buttons, and the one mark on the card itself. No Back/Next, no
-  // bottom bar, no scope controls: every one of those was chrome around a card
-  // that is meant to be the whole of the screen.
-  await expect(page.locator(".strip button")).toHaveCount(2);
+  // Two tone buttons plus Listen, and the one mark on the card itself. No
+  // Back/Next, no bottom bar, no scope controls: every one of those was chrome
+  // around a card that is meant to be the whole of the screen.
+  await expect(page.locator(".strip button")).toHaveCount(3);
   await expect(page.locator(".pick-actions")).toHaveCount(0);
   await expect(page.locator("nav.bar")).toHaveCount(0);
   // And nowhere else to go. The shelf, the people and the list of likes were all

@@ -19,10 +19,14 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 # `pnpm build` is `tsc && vite build`: the server compiles to dist/, and the
 # React client compiles to web/dist/. Both sources are needed.
+# Also seed the built-in starter packs into data/packs so a stateless container
+# deployment (without GCS_BUCKET or S3_BUCKET) works out of the box; when a
+# bucket IS configured at runtime, the store reads the bucket and ignores data/.
 COPY tsconfig.json vite.config.ts ./
 COPY src ./src
 COPY client ./client
-RUN pnpm build
+COPY scripts/seed.mts ./scripts/seed.mts
+RUN pnpm build && pnpm seed
 
 # --- runtime ---------------------------------------------------------------
 FROM node:22-alpine AS runtime
@@ -35,11 +39,11 @@ ENV NODE_ENV=production
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --prod --frozen-lockfile --ignore-scripts
 
-# Compiled server plus the built pages. `server/index.ts` resolves a page as
-# <module dir>/../web/dist/<page>.html, so from /app/dist/server/index.js that is
-# /app/web/dist/<page>.html — the built client sits at web/dist beside dist/.
+# Compiled server, built pages, and starter packs (public seed only — host data/
+# is excluded by .dockerignore and never enters the build context).
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/web/dist ./web/dist
+COPY --from=build /app/data ./data
 
 # Cloud Run injects PORT (default 8080); cli/index.ts honours it.
 EXPOSE 8080

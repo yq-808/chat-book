@@ -43,7 +43,7 @@
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-const ROOT = join(import.meta.dirname, "..", "data");
+const ROOT = process.env.DATA_DIR?.trim() || join(import.meta.dirname, "..", "data");
 const force = process.argv.includes("--force");
 
 type Depth = "light" | "medium" | "deep";

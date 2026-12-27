@@ -1,37 +1,38 @@
 /**
- * The whole app: one topic, and a thumb.
+ * The whole app: one topic, a thumb, and a listening ear.
  *
  * The design rule this page is written to — you are in a conversation that has
- * gone quiet, and every extra second spent on the phone is a second of the
- * silence you are trying to end. So: no landing screen, no menu, no "start"
- * button. Opening the page deals a card.
+ * gone quiet (or is winding down), and every extra second spent on the phone is
+ * a second of the silence you are trying to end. So: no landing screen, no menu,
+ * no "start" button. Opening the page deals a card.
  *
  * ## Why it is a feed and not a form
  *
- * There used to be a strip of scope controls up here — who you are with, which
- * pack, how deep — and under the card, a bottom bar, a pair of Back/Next buttons
- * and a link out to four other pages. All of it is gone. The controls were
- * decisions to make BEFORE the app did the thing it exists to do; the bar and
- * the link were destinations on a screen with one job; the buttons were the
- * gesture written out longhand.
- *
- * What is left is a card, a swipe, and a single two-way dimension, because "do I
- * want this light or do I want this real" is the only question anyone can answer
- * in two seconds.
+ * What sits on this single screen is a card, a swipe, the two-way tone switch
+ * (Fun / Real), and a one-tap Listen button in the same bottom thumb strip.
+ * Tap Listen while friends are chatting, tap again when ready, and AI weaves
+ * three fresh next-topic cards right into the swipeable deck.
  *
  * ## The deck
  *
  * Cards already dealt are KEPT, so going back is instant and needs no request.
  * That is what makes the gesture feel like a feed rather than a re-roll: swiping
- * down has to return the card you just had, not another draw that happens to be
- * nearby. `at` is where in the deck you are looking; forward walks through what
- * is already there and only fetches when it reaches the end.
+ * down returns the card you just had, and AI-suggested cards join the exact same
+ * deck so swiping up walks through all three before resuming the notebook.
  */
 
 import { useCallback, useEffect, useRef, useState, type TouchEvent } from "react";
 import { PageHeader } from "../lib/PageHeader";
 import TopicCard from "../components/TopicCard";
-import { getPick, type PickQuery } from "../lib/api";
+import { getPick, suggestFromAudio, type PickQuery } from "../lib/api";
+import {
+  blobToBase64,
+  formatElapsed,
+  MAX_RECORD_SECONDS,
+  MIN_RECORD_MS,
+  startAudioRecording,
+  type ActiveRecording,
+} from "../lib/audio";
 import type { PickView, Tone, TopicCard as Card } from "../lib/types";
 import "./Pick.css";
 
@@ -80,11 +81,35 @@ const TONE_BUTTONS: { id: Tone; label: string }[] = [
   { id: "real", label: "Real" },
 ];
 
+type ListenState = "idle" | "recording" | "thinking";
+
 interface Deck {
   /** Every view dealt this sitting, oldest first. */
   cards: PickView[];
   /** Which one is on screen. -1 before the first has landed. */
   at: number;
+}
+
+function MicIcon() {
+  return (
+    <svg
+      className="mic-icon"
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="9" y="2" width="6" height="12" rx="3" />
+      <path d="M5 10a7 7 0 0 0 14 0" />
+      <line x1="12" y1="17" x2="12" y2="21" />
+      <line x1="9" y1="21" x2="15" y2="21" />
+    </svg>
+  );
 }
 
 export default function Pick() {
@@ -97,12 +122,39 @@ export default function Pick() {
   // been understood is a hint.
   const [moved, setMoved] = useState(false);
 
+  // Audio-listening AI state.
+  const [listenState, setListenState] = useState<ListenState>("idle");
+  const [elapsed, setElapsed] = useState(0);
+  const [lastAiQuiet, setLastAiQuiet] = useState(false);
+  const recorderRef = useRef<ActiveRecording | null>(null);
+  const tickRef = useRef<number | undefined>(undefined);
+  const toneRef = useRef<Tone | null>(null);
+  toneRef.current = tone;
+  const deckRef = useRef<Deck>(deck);
+  deckRef.current = deck;
+
   // The sitting's memory, in a ref rather than state: it is read when a draw is
   // requested and never rendered, so putting it in state would re-render the
   // page for a value nothing on screen depends on.
   const seen = useRef<string[]>([]);
 
   const view = deck.at >= 0 ? deck.cards[deck.at] : null;
+  const isAiView = Boolean(view?.card?.ref.startsWith("ai:"));
+
+  const clearRecordingTimer = useCallback(() => {
+    if (tickRef.current !== undefined) {
+      window.clearInterval(tickRef.current);
+      tickRef.current = undefined;
+    }
+  }, []);
+
+  const cancelListening = useCallback(() => {
+    clearRecordingTimer();
+    recorderRef.current?.cancel();
+    recorderRef.current = null;
+    setElapsed(0);
+    setListenState("idle");
+  }, [clearRecordingTimer]);
 
   /**
    * Fetch one more card and put it at the end of the deck.
@@ -140,6 +192,92 @@ export default function Pick() {
   useEffect(() => {
     void deal({}, true);
   }, [deal]);
+
+  /** Stop the live recording and ask AI for tailored next-topic cards. */
+  const finishListening = useCallback(async () => {
+    const active = recorderRef.current;
+    if (!active) return;
+    recorderRef.current = null;
+    clearRecordingTimer();
+    setElapsed(0);
+    setError(null);
+
+    try {
+      const recorded = await active.stop();
+      if (recorded.durationMs < MIN_RECORD_MS || recorded.blob.size < 100) {
+        setListenState("idle");
+        setError("Let it listen for a couple of seconds so I can catch the chat.");
+        return;
+      }
+
+      setListenState("thinking");
+      const audioBase64 = await blobToBase64(recorded.blob);
+      const recentOpeners = deckRef.current.cards
+        .map((entry) => entry.card?.topic.opener)
+        .filter((opener): opener is string => Boolean(opener))
+        .slice(-10);
+
+      const result = await suggestFromAudio({
+        audioBase64,
+        mimeType: recorded.mimeType,
+        tone: toneRef.current ?? undefined,
+        recentOpeners,
+      });
+
+      setLastAiQuiet(result.quiet);
+      setDeck((current) => {
+        const currentView = current.at >= 0 ? current.cards[current.at] : null;
+        const pool = currentView?.pool ?? 0;
+        const aiViews: PickView[] = result.cards.map((card) => ({
+          card,
+          pool,
+          wrapped: false,
+          scope: { tone: toneRef.current ?? undefined },
+        }));
+        const insertAt = current.at >= 0 ? current.at + 1 : current.cards.length;
+        const nextCards = [
+          ...current.cards.slice(0, insertAt),
+          ...aiViews,
+          ...current.cards.slice(insertAt),
+        ];
+        return { cards: nextCards, at: insertAt };
+      });
+      setListenState("idle");
+    } catch (err) {
+      setListenState("idle");
+      setError((err as Error).message);
+    }
+  }, [clearRecordingTimer]);
+
+  /** Toggle audio listening: tap once to record, tap again to get suggestions. */
+  const toggleListen = useCallback(async () => {
+    if (listenState === "thinking") return;
+    if (listenState === "recording") {
+      await finishListening();
+      return;
+    }
+
+    setError(null);
+    try {
+      const active = await startAudioRecording();
+      recorderRef.current = active;
+      setElapsed(0);
+      setListenState("recording");
+
+      const started = Date.now();
+      clearRecordingTimer();
+      tickRef.current = window.setInterval(() => {
+        const secs = Math.floor((Date.now() - started) / 1000);
+        setElapsed(secs);
+        if (secs >= MAX_RECORD_SECONDS) {
+          void finishListening();
+        }
+      }, 500);
+    } catch (err) {
+      setListenState("idle");
+      setError((err as Error).message);
+    }
+  }, [listenState, finishListening, clearRecordingTimer]);
 
   /** Forward: through the deck first, and only then to the server. */
   const forward = useCallback(() => {
@@ -259,7 +397,12 @@ export default function Pick() {
     }
   }, [deck, waiting, enter, settle]);
 
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(timer.current);
+      cancelListening();
+    };
+  }, [cancelListening]);
 
   // The laptop's version of the same two gestures. No exit animation: there was
   // no thumb throwing the card anywhere, so the new one simply arrives.
@@ -286,21 +429,6 @@ export default function Pick() {
    * the thumb LIFTS: past the threshold it carries on the way it was going,
    * short of it it falls back. That is the difference between moving something
    * and pressing a button, and it is worth the bookkeeping.
-   *
-   * Two things here are not optional on a real phone:
-   *
-   *  1. **`touch-action: pan-x` on the page** (see `Pick.css`). The moment
-   *     Safari decides a vertical drag belongs to the page it takes the gesture
-   *     and sends `touchcancel`, and everything below simply never runs. The
-   *     first version of this shipped without it and was dead in the hand while
-   *     working perfectly in every desktop browser.
-   *  2. **`touchcancel` is handled exactly like `touchend`.** It is not an
-   *     error path — it is how a gesture ends when something else claims it, and
-   *     dropping it would leave the card stranded wherever the thumb was.
-   *
-   * The axis is decided once, after `AXIS_PX` of travel, and never revisited: a
-   * drag that starts sideways belongs to the browser for its whole life, or a
-   * scroll along the tone strip would end up throwing the card away.
    */
   const touch = useRef<{ x: number; y: number; dy: number; axis: "x" | "y" | null } | null>(
     null
@@ -346,6 +474,7 @@ export default function Pick() {
 
   /** Change the tone, and start the deck again under it. */
   function chooseTone(next: Tone) {
+    if (listenState === "recording") cancelListening();
     // Tapping the side you are already on clears it, which is how "either kind"
     // is reachable from two buttons without a third that says nothing.
     const chosen = tone === next ? null : next;
@@ -374,6 +503,19 @@ export default function Pick() {
     }));
   }
 
+  const footerLine =
+    listenState === "recording"
+      ? "Listening · tap again to suggest what's next"
+      : listenState === "thinking"
+        ? "Thinking of what to talk about next…"
+        : isAiView
+          ? lastAiQuiet
+            ? "Quiet room · swipe up for another idea"
+            : "From your chat · swipe up for next idea"
+          : view
+            ? `${view.pool} to choose from`
+            : null;
+
   return (
     // The gesture surface is the whole page, not the card. A thumb swipes where
     // the thumb already is — near the bottom, over empty paper — and a swipe
@@ -389,7 +531,7 @@ export default function Pick() {
 
       {error ? <div className="err">{error}</div> : null}
 
-      <div className={`pick-card${waiting ? " waiting" : ""}`}>
+      <div className={`pick-card${waiting || listenState === "thinking" ? " waiting" : ""}`}>
         {/* The element the gesture moves. Separate from `.pick-card`, which is
             the fixed stage it moves within — the stage must not move, or the
             layout below it would shift with every drag. */}
@@ -434,9 +576,8 @@ export default function Pick() {
         </div>
       ) : null}
 
-      {/* The tone strip sits at the BOTTOM, because it is now the only thing on
-          the page you tap, and the top of a 6" phone is not reachable with the
-          hand holding it. */}
+      {/* The action strip sits at the BOTTOM, because everything tappable must
+          stay in the thumb's arc on a 6" phone. */}
       <div className="strip tones" role="group" aria-label="What kind of topic">
         {TONE_BUTTONS.map((option) => (
           <button
@@ -449,13 +590,42 @@ export default function Pick() {
             {option.label}
           </button>
         ))}
+
+        <button
+          type="button"
+          className={`chip tone listen${listenState === "recording" ? " recording" : ""}${listenState === "thinking" ? " thinking" : ""}`}
+          disabled={listenState === "thinking"}
+          aria-pressed={listenState === "recording"}
+          aria-busy={listenState === "thinking"}
+          aria-label={
+            listenState === "recording"
+              ? "Stop listening"
+              : listenState === "thinking"
+                ? "Thinking"
+                : "Listen"
+          }
+          onClick={() => void toggleListen()}
+        >
+          {listenState === "recording" ? (
+            <>
+              <span className="rec-dot" aria-hidden="true" />
+              <span>{formatElapsed(elapsed)}</span>
+            </>
+          ) : listenState === "thinking" ? (
+            <span>Thinking…</span>
+          ) : (
+            <>
+              <MicIcon />
+              <span>Listen</span>
+            </>
+          )}
+        </button>
       </div>
 
-      {view ? (
-        // Kept, and it earns its line: a tone silently halves the pool, and this
-        // is the only thing on screen that says whether you are looking at the
-        // whole notebook or a slice of it.
-        <p className="pick-count">{view.pool} to choose from</p>
+      {footerLine ? (
+        // Kept, and it earns its line: a tone silently halves the pool, and while
+        // listening or reading AI suggestions it says what the app is doing.
+        <p className="pick-count">{footerLine}</p>
       ) : null}
     </div>
   );

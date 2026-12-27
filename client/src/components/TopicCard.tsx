@@ -45,30 +45,38 @@ export default function TopicCard({ card, onLike }: Props) {
     }
   }
 
+  const isAiCard = card.ref.startsWith("ai:");
+
   return (
-    <article className="topic" key={card.ref}>
+    <article className={`topic${isAiCard ? " from-ai" : ""}`} key={card.ref}>
       {/* Which pack this came from, and the like. One row, because a row of its
           own for the mark would be a row taken from the sentence. */}
       <div className="from">
         <span className="emoji" aria-hidden="true">
           {card.sourceEmoji ?? "📓"}
         </span>
-        <span>{card.sourceTitle}</span>
+        <span className="source">{card.sourceTitle}</span>
         <span className="end">
-          <button
-            type="button"
-            className={`like-btn${liked ? " on" : ""}`}
-            disabled={saving}
-            aria-pressed={liked}
-            aria-label={liked ? "Remove like" : "Like this topic"}
-            title={liked ? "Liked — comes up more often" : "Like it"}
-            onClick={toggleLike}
-          >
-            {/* One glyph for both states: 👍 has no hollow form to switch to,
-                so the state is carried by colour instead — see `.like-btn` in
-                `TopicCard.css`. */}
-            👍
-          </button>
+          {isAiCard ? (
+            <span className="ai-tag" aria-label="Suggested from your conversation">
+              {card.topic.note ?? "AI"}
+            </span>
+          ) : (
+            <button
+              type="button"
+              className={`like-btn${liked ? " on" : ""}`}
+              disabled={saving}
+              aria-pressed={liked}
+              aria-label={liked ? "Remove like" : "Like this topic"}
+              title={liked ? "Liked — comes up more often" : "Like it"}
+              onClick={toggleLike}
+            >
+              {/* One glyph for both states: 👍 has no hollow form to switch to,
+                  so the state is carried by colour instead — see `.like-btn` in
+                  `TopicCard.css`. */}
+              👍
+            </button>
+          )}
         </span>
       </div>
 

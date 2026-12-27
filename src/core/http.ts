@@ -38,13 +38,55 @@ export function sendForbidden(res: ServerResponse): void {
   res.end(JSON.stringify({ error: "Forbidden" }));
 }
 
-export async function readBody(req: IncomingMessage): Promise<unknown> {
+/** Thrown when a request body exceeds `readBody`'s byte ceiling. */
+export class BodyTooLargeError extends Error {
+  constructor(public readonly maxBytes: number) {
+    super(`Request body exceeded ${maxBytes} bytes`);
+    this.name = "BodyTooLargeError";
+  }
+}
+
+/** Thrown when `readBody` is asked for strict JSON and receives malformed text. */
+export class InvalidJsonError extends Error {
+  constructor() {
+    super("Request body is not valid JSON");
+    this.name = "InvalidJsonError";
+  }
+}
+
+export interface ReadBodyOptions {
+  /** Maximum accepted raw request bytes. Defaults to 1 MiB. */
+  maxBytes?: number;
+  /** When true, malformed JSON throws `InvalidJsonError` instead of `{}`. */
+  strictJson?: boolean;
+}
+
+const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
+
+export async function readBody(
+  req: IncomingMessage,
+  options: ReadBodyOptions = {}
+): Promise<unknown> {
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BODY_BYTES;
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
+  let total = 0;
+
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new BodyTooLargeError(maxBytes);
+    }
+    chunks.push(buf);
+  }
+
   if (chunks.length === 0) return {};
+  const text = Buffer.concat(chunks).toString("utf8").trim();
+  if (!text) return {};
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return JSON.parse(text);
   } catch {
+    if (options.strictJson) throw new InvalidJsonError();
     return {};
   }
 }

@@ -1,7 +1,41 @@
-// Typed wrappers over the app's JSON API. One place that knows the two routes
-// there are, and the error convention, instead of a bare fetch in the page.
+// Typed wrappers over the app's JSON API. One place that knows the routes
+// there are, the IAP session-expiry convention, and the error shape, instead of
+// bare fetches scattered through the page.
 
-import type { PickView, Tone } from "./types";
+import type { ListenSuggestResponse, PickView, Tone } from "./types";
+
+const IAP_RELOAD_GUARD_KEY = "chatbook:iap-reload-at";
+const IAP_RELOAD_COOLDOWN_MS = 15_000;
+
+/**
+ * Shared fetch wrapper for same-origin API calls.
+ *
+ * Always sends `X-Requested-With: XMLHttpRequest` so Google Identity-Aware
+ * Proxy answers an expired session with a clean 401 instead of a cross-origin
+ * redirect that `fetch` cannot follow on mobile Safari/Chrome. When a 401
+ * arrives without a Basic-auth challenge header, reload once to re-trigger the
+ * edge Google sign-in.
+ */
+async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.set("x-requested-with", "XMLHttpRequest");
+
+  const res = await fetch(input, { ...init, headers });
+
+  if (res.status === 401 && !res.headers.get("www-authenticate")) {
+    try {
+      const last = Number(window.sessionStorage.getItem(IAP_RELOAD_GUARD_KEY) ?? "0");
+      if (Date.now() - last > IAP_RELOAD_COOLDOWN_MS) {
+        window.sessionStorage.setItem(IAP_RELOAD_GUARD_KEY, String(Date.now()));
+        window.location.reload();
+      }
+    } catch {
+      // sessionStorage may be blocked in strict private modes; fall through to error.
+    }
+  }
+
+  return res;
+}
 
 /**
  * The message a failed request should carry.
@@ -33,7 +67,7 @@ export async function getPick(query: PickQuery = {}): Promise<PickView> {
   if (query.exclude?.length) params.set("exclude", query.exclude.join(","));
   const qs = params.toString();
 
-  const res = await fetch(`/api/pick${qs ? `?${qs}` : ""}`);
+  const res = await apiFetch(`/api/pick${qs ? `?${qs}` : ""}`);
   if (!res.ok) throw await failure(res);
   return (await res.json()) as PickView;
 }
@@ -49,10 +83,30 @@ export async function setMark(
   ref: string,
   change: { liked: boolean }
 ): Promise<void> {
-  const res = await fetch("/api/marks", {
+  const res = await apiFetch("/api/marks", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ ref, ...change }),
   });
   if (!res.ok) throw await failure(res);
+}
+
+export interface ListenSuggestPayload {
+  audioBase64: string;
+  mimeType: string;
+  tone?: Tone;
+  recentOpeners?: string[];
+}
+
+/** Send a short recorded snippet of the room and get next-topic suggestions. */
+export async function suggestFromAudio(
+  payload: ListenSuggestPayload
+): Promise<ListenSuggestResponse> {
+  const res = await apiFetch("/api/listen/suggest", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as ListenSuggestResponse;
 }

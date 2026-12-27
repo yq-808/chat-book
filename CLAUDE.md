@@ -87,8 +87,8 @@ Same shape as the sibling `money-diary`, deliberately.
 - `src/core/` — storage (`ObjectStore`: local FS, GCS and S3), auth, http, cache,
   marks, refs, the Firestore like history, and the module contract. Imports no
   module, ever.
-- `src/modules/<id>/` — `pick`, `notebook`, `marks`. Each declares pages, routes,
-  CLI commands, and `topics()`. Only `pick` has a page.
+- `src/modules/<id>/` — `pick`, `notebook`, `marks`, `listen`. Each declares
+  pages, routes, CLI commands, and `topics()`. Only `pick` has a page.
 - `src/server/` — `node:http`. Authenticate, find the route, call it. Adding a
   feature must not touch this file.
 - `client/` — one page: `index.html` + `main.index.tsx`; Vite builds to
@@ -96,8 +96,10 @@ Same shape as the sibling `money-diary`, deliberately.
 
 **Runtime dependencies: one** (`minimist`). React compiles into `web/dist` at
 build time. S3 is `fetch` + `node:crypto`; GCS and Firestore are `fetch` plus a
-metadata-server token they share (`core/gcp-token.ts`). Keep it that way — if a
-change wants an SDK, that is a signal to look at what it is actually doing.
+metadata-server token they share (`core/gcp-token.ts`); Gemini audio listening
+(`modules/listen/`) is plain `fetch` against the AI Studio free-tier REST API.
+Keep it that way — if a change wants an SDK, that is a signal to look at what it
+is actually doing.
 
 ### What was deleted, and why it must not come back
 
