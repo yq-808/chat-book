@@ -19,6 +19,8 @@ export interface ListenSuggestRequest {
   tone?: ListenTone;
   /** Recent openers already shown this sitting so suggestions stay fresh. */
   recentOpeners?: string[];
+  /** Optional 1-line summary from the prior ambient cycle for conversation continuity. */
+  previousHeard?: string;
 }
 
 export interface ListenSuggestResponse {

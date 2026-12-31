@@ -2,8 +2,8 @@
  * Unit tests for the audio-listening AI suggestion module.
  *
  * Covers MIME normalization, payload validation, free-tier model waterfall,
- * structured output parsing, non-retryable auth/audio errors, and prompt rules
- * — all hermetic with a stubbed `fetch`.
+ * structured output parsing, non-retryable auth/audio errors, upstream abort
+ * propagation, and prompt sanitization rules — all hermetic with a stubbed `fetch`.
  */
 
 import assert from "node:assert/strict";
@@ -16,6 +16,8 @@ import {
   MAX_AUDIO_BYTES,
   normalizeAudioMimeType,
   parseModelSuggestions,
+  sanitizePreviousHeard,
+  sanitizeRecentOpeners,
   suggestFromAudio,
   validateAudioInput,
 } from "./gemini.js";
@@ -68,11 +70,23 @@ test("configuredModels uses free-tier defaults and respects GEMINI_MODELS overri
   );
 });
 
-test("buildListenPrompt embeds tone preference and avoids recent openers", () => {
-  const prompt = buildListenPrompt("fun", ["Already asked this one?"]);
+test("buildListenPrompt embeds tone preference, continuity context, and sanitizes inputs", () => {
+  const prompt = buildListenPrompt("fun", ["Already asked this one?"], "Weekend hiking plans");
   assert.match(prompt, /FUN/);
   assert.match(prompt, /Already asked this one\?/);
+  assert.match(prompt, /Weekend hiking plans/);
   assert.match(prompt, /Match the language spoken/);
+
+  assert.equal(sanitizePreviousHeard("  Coffee   tasting \n talk "), "Coffee tasting talk");
+  assert.equal(sanitizePreviousHeard('Say "hello"\n"world"'), "Say hello world");
+  assert.equal(sanitizePreviousHeard("   "), undefined);
+  assert.equal(sanitizePreviousHeard(42), undefined);
+  assert.equal(sanitizePreviousHeard("a".repeat(200))?.length, 120);
+
+  const openers = sanitizeRecentOpeners(["  first \n opener  ", "x".repeat(400), "", 123]);
+  assert.equal(openers.length, 2);
+  assert.equal(openers[0], "first opener");
+  assert.equal(openers[1]?.length, 240);
 });
 
 test("parseModelSuggestions converts valid JSON into Chat Book TopicCards", () => {
@@ -214,4 +228,54 @@ test("suggestFromAudio fails fast on invalid key without leaking the key string"
       err.status === 502 &&
       !err.message.includes("super-secret-xyz")
   );
+});
+
+test("suggestFromAudio sanitizes network fetch errors and aborts immediately on caller signal", async () => {
+  const sensitiveFetch: typeof fetch = async () => {
+    throw new Error("connect ECONNREFUSED internal-proxy.local:8443 token=secret-123");
+  };
+
+  await assert.rejects(
+    suggestFromAudio(
+      { audioBase64: SAMPLE_AUDIO, mimeType: "audio/wav" },
+      {
+        env: { GEMINI_API_KEY: "k", GEMINI_MODELS: "gemini-3.5-flash-lite" },
+        fetchImpl: sensitiveFetch,
+      }
+    ),
+    (err: unknown) =>
+      err instanceof ListenUpstreamError &&
+      err.status === 503 &&
+      err.message.includes("network error") &&
+      !err.message.includes("internal-proxy") &&
+      !err.message.includes("secret-123")
+  );
+
+  const callerAbort = new AbortController();
+  let calls = 0;
+  const abortableFetch: typeof fetch = async (_input, init) => {
+    calls += 1;
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        "abort",
+        () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+        { once: true }
+      );
+      callerAbort.abort();
+    });
+  };
+
+  await assert.rejects(
+    suggestFromAudio(
+      { audioBase64: SAMPLE_AUDIO, mimeType: "audio/wav" },
+      {
+        env: { GEMINI_API_KEY: "k" },
+        fetchImpl: abortableFetch,
+        signal: callerAbort.signal,
+      }
+    ),
+    (err: unknown) => err instanceof ListenUpstreamError && err.status === 499
+  );
+  // Must stop immediately instead of waterfalling across the remaining models.
+  assert.equal(calls, 1);
 });

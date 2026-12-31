@@ -113,10 +113,13 @@ test("the picker is a card, a swipe and one bottom strip — and nothing else", 
   await page.goto("/");
   await expect(page.locator(".topic .opener")).toBeVisible();
 
-  // Two tone buttons plus Listen, and the one mark on the card itself. No
-  // Back/Next, no bottom bar, no scope controls: every one of those was chrome
-  // around a card that is meant to be the whole of the screen.
-  await expect(page.locator(".strip button")).toHaveCount(3);
+  // Only the two tone buttons (Fun and Real) sit in the strip — zero Listen/Record
+  // button, no Back/Next, no bottom bar, no scope controls: every one of those was
+  // chrome around a card that is meant to be the whole of the screen.
+  await expect(page.locator(".strip button")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "Fun", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Real", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /listen|record|stop/i })).toHaveCount(0);
   await expect(page.locator(".pick-actions")).toHaveCount(0);
   await expect(page.locator("nav.bar")).toHaveCount(0);
   // And nowhere else to go. The shelf, the people and the list of likes were all
@@ -197,9 +200,4 @@ test("a like tapped on the picker survives going back to the card", async ({ pag
   await nextLanded(page);
   await back(page);
   await expect(page.locator(".topic .like-btn")).toHaveAttribute("aria-pressed", "true");
-
-  // No reload check here any more: with no scope control, a reload deals a
-  // random card out of six rather than the one that was liked. That the mark
-  // reached the store is `saved.spec.ts`'s claim, made against a page that lists
-  // what was actually written.
 });

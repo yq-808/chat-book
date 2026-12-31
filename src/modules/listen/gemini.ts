@@ -154,21 +154,39 @@ export function sanitizeRecentOpeners(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter((item): item is string => typeof item === "string")
-    .map((s) => s.trim())
+    .map((s) => s.replace(/\s+/g, " ").trim().slice(0, 240))
     .filter(Boolean)
     .slice(0, 12);
+}
+
+export function sanitizePreviousHeard(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw
+    .replace(/["\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+  return cleaned || undefined;
 }
 
 /**
  * Prompt encoding Chat Book's table-conversation rules (`CLAUDE.md` & `seed.mts`).
  */
-export function buildListenPrompt(tone?: ListenTone, recentOpeners: string[] = []): string {
+export function buildListenPrompt(
+  tone?: ListenTone,
+  recentOpeners: string[] = [],
+  previousHeard?: string
+): string {
   const toneLine =
     tone === "fun"
       ? "Tone preference: FUN — keep all 3 cards light, playful, funny, or lively hypotheticals (depth: light)."
       : tone === "real"
         ? "Tone preference: REAL — make the 3 cards thoughtful, honest, and relatable (depth: medium or deep)."
         : "Tone preference: BALANCED — give a natural spread (one light, one medium, one medium or deep).";
+
+  const continuityBlock = previousHeard
+    ? `\nEarlier in this conversation they were talking about: "${previousHeard}". Use that only for continuity — naturally advance or pivot based on what is in this newer clip instead of repeating the same angle.\n`
+    : "";
 
   const recentBlock =
     recentOpeners.length > 0
@@ -190,6 +208,7 @@ export function buildListenPrompt(tone?: ListenTone, recentOpeners: string[] = [
     "- `opener` is ONE spoken sentence you can read straight aloud to the whole table — never a topic label or heading, never a 1-on-1 interview question only one person can answer, and never a 'go round the table' party game. Anyone at the table can pick it up, and anyone can let it pass.",
     "- `followups` has exactly 2 short spoken follow-up questions that WIDEN the question to the rest of the table rather than cross-examining one person.",
     toneLine,
+    continuityBlock,
     recentBlock,
   ].join("\n");
 }
@@ -334,6 +353,7 @@ export interface SuggestDeps {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   idFactory?: () => string;
+  signal?: AbortSignal;
 }
 
 const RETRYABLE_HTTP_STATUSES = new Set([404, 429, 500, 502, 503, 504]);
@@ -348,6 +368,7 @@ export async function suggestFromAudio(
     mimeType: string;
     tone?: ListenTone;
     recentOpeners?: string[];
+    previousHeard?: string;
   },
   deps: SuggestDeps = {}
 ): Promise<ListenSuggestResponse> {
@@ -363,7 +384,7 @@ export async function suggestFromAudio(
   const fetchImpl = deps.fetchImpl ?? fetch;
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const models = configuredModels(env);
-  const prompt = buildListenPrompt(input.tone, input.recentOpeners);
+  const prompt = buildListenPrompt(input.tone, input.recentOpeners, input.previousHeard);
 
   const payload = JSON.stringify({
     contents: [
@@ -392,7 +413,20 @@ export async function suggestFromAudio(
   let lastReason = "AI model did not return suggestions.";
 
   for (const model of models) {
+    if (deps.signal?.aborted) {
+      throw new ListenUpstreamError(499, "Client closed request.");
+    }
     const url = `${GEMINI_ENDPOINT}/${encodeURIComponent(model)}:generateContent`;
+    const ac = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ac.abort();
+    }, timeoutMs);
+    const onCallerAbort = () => ac.abort();
+    deps.signal?.addEventListener("abort", onCallerAbort, { once: true });
+    if (deps.signal?.aborted) ac.abort();
+
     let res: Response;
     try {
       res = await fetchImpl(url, {
@@ -402,12 +436,22 @@ export async function suggestFromAudio(
           "x-goog-api-key": apiKey,
         },
         body: payload,
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: ac.signal,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      lastReason = `${model}: ${msg}`;
+      if (deps.signal?.aborted) {
+        throw new ListenUpstreamError(499, "Client closed request.");
+      }
+      const reason = timedOut
+        ? "request timed out"
+        : err && typeof err === "object" && "name" in err && err.name === "AbortError"
+          ? "request aborted"
+          : "network error";
+      lastReason = `${model}: ${reason}`;
       continue;
+    } finally {
+      clearTimeout(timer);
+      deps.signal?.removeEventListener("abort", onCallerAbort);
     }
 
     if (!res.ok) {

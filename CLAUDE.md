@@ -184,6 +184,30 @@ shelf and no topic is unreachable — `pick.test.ts` asserts the two pools sum t
 the whole. `--depth` still takes the finer grade on the CLI, where the reader is
 sitting at a laptop and can tell medium from deep, and it wins over `--tone`.
 
+### Continuous ambient listening
+
+There is deliberately **no Listen or Record button** on the screen: `.strip.tones`
+holds only `Fun` and `Real` (44px tap targets). When `GET /api/listen/status`
+reports `configured: true`, `createAmbientController` (`client/src/lib/ambient.ts`)
+captures continuous rolling background audio windows (`recordAudioWindow` creates
+a fresh `MediaRecorder` per window without stopping the underlying `MediaStream`
+tracks):
+
+- **Local silence gate.** `createSpeechMonitor` measures RMS amplitude on an
+  `AnalyserNode` (failing open when `AudioContext` is unavailable or still
+  suspended before the first tap) so silent windows skip `/api/listen/suggest`.
+- **Seamless deck blending.** `blendAmbientSuggestions` weaves fresh AI cards
+  into the same swipeable deck, preserves visited history, replaces unseen stale
+  AI cards ahead, deduplicates openers, and auto-advances with a subtle dissolve
+  only when the holder is idle at the leading edge — never dimming `.pick-card`
+  with `.waiting` and never showing spinners or error banners on background
+  `quiet: true` or transient upstream failures.
+- **Tone & browser-policy resilience.** Tapping `Fun` or `Real` keeps the mic
+  stream alive, bumps `toneEpoch` to discard stale in-flight responses, and
+  steers the next window. Browser autoplay gesture gates start silently on the
+  first interaction; explicit mic denial shows only the understated `.mic-hint`
+  status line inside the fixed phone viewport.
+
 ### Storage
 
 `GCS_BUCKET` set → Cloud Storage (the deployed copy); `S3_BUCKET` set → S3;

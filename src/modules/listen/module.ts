@@ -19,6 +19,7 @@ import {
   ListenUpstreamError,
   MAX_AUDIO_BYTES,
   MAX_LISTEN_BODY_BYTES,
+  sanitizePreviousHeard,
   sanitizeRecentOpeners,
   suggestFromAudio,
   validateAudioInput,
@@ -67,6 +68,7 @@ export const listenModule: ModuleDef = {
           mimeType?: unknown;
           tone?: unknown;
           recentOpeners?: unknown;
+          previousHeard?: unknown;
         };
 
         const validated = validateAudioInput(body.audioBase64, body.mimeType);
@@ -75,20 +77,34 @@ export const listenModule: ModuleDef = {
           return;
         }
 
+        const ac = new AbortController();
+        const onClose = () => {
+          if (!res.writableEnded) ac.abort();
+        };
+        res.on("close", onClose);
+
         try {
-          const result = await suggestFromAudio({
-            audioBase64: validated.data,
-            mimeType: validated.mimeType,
-            tone: asListenTone(body.tone),
-            recentOpeners: sanitizeRecentOpeners(body.recentOpeners),
-          });
+          const result = await suggestFromAudio(
+            {
+              audioBase64: validated.data,
+              mimeType: validated.mimeType,
+              tone: asListenTone(body.tone),
+              recentOpeners: sanitizeRecentOpeners(body.recentOpeners),
+              previousHeard: sanitizePreviousHeard(body.previousHeard),
+            },
+            { signal: ac.signal }
+          );
+          if (ac.signal.aborted || res.writableEnded || res.destroyed) return;
           sendJson(res, 200, result);
         } catch (err) {
+          if (ac.signal.aborted || res.writableEnded || res.destroyed) return;
           if (err instanceof ListenUpstreamError) {
             sendJson(res, err.status, { error: err.message });
             return;
           }
           throw err;
+        } finally {
+          res.off("close", onClose);
         }
       },
     },

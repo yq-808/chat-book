@@ -65,58 +65,12 @@
   gap: 10px;
 }
 
-/* The bottom controls (Fun, Real, Listen). Set to the 44px tap target so they
-   stay comfortably hittable with one thumb while looking at people. */
+/* The bottom controls (Fun, Real). Set to the 44px tap target so they stay
+   comfortably hittable with one thumb while looking at people. */
 .strip .chip.tone {
   min-height: 44px;
   padding: 0 var(--s4);
   font-size: 14px;
-}
-
-.strip .chip.listen {
-  gap: 7px;
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 32%, var(--rule));
-}
-.strip .chip.listen.recording {
-  background: color-mix(in srgb, var(--margin-red) 12%, var(--paper));
-  border-color: color-mix(in srgb, var(--margin-red) 50%, transparent);
-  color: var(--margin-red);
-  font-variant-numeric: tabular-nums;
-}
-.strip .chip.listen.thinking {
-  color: var(--accent);
-}
-
-.mic-icon {
-  flex: none;
-}
-
-.rec-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--margin-red);
-  flex: none;
-  animation: rec-pulse 1.2s ease-in-out infinite;
-}
-
-@keyframes rec-pulse {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.35;
-    transform: scale(0.8);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rec-dot {
-    animation: none;
-  }
 }
 
 /* One line, centred, with nothing to tap in it. It used to end in a link to the
@@ -127,6 +81,15 @@
   text-align: center;
   color: var(--ink-faint);
   font-size: 12px;
+}
+
+/* Understated status line shown only when microphone access is explicitly off. */
+.mic-hint {
+  margin: var(--s1) 0 0;
+  text-align: center;
+  color: var(--ink-faint);
+  font-size: 12px;
+  line-height: 1.35;
 }
 
 /*

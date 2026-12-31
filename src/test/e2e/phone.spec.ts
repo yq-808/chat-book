@@ -67,6 +67,8 @@ test("the app is one screen: no bar, and nowhere to navigate to", async ({ page 
   // old one are gone. Both absences are load-bearing and both grow back easily.
   await page.goto("/");
   await expect(page.locator(".topic .opener")).toBeVisible();
+  await expect(page.locator(".strip button")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: /listen|record|stop/i })).toHaveCount(0);
   await expect(page.locator("nav.bar")).toHaveCount(0);
   await expect(page.locator("a")).toHaveCount(0);
 });
@@ -77,7 +79,7 @@ test("the picker's controls clear the 44px minimum", async ({ page }) => {
   // you are looking at a person rather than at the screen. The like on the card
   // is the one known exception and is excluded on purpose — see the note above
   // `.like-btn` in `TopicCard.css`.
-  for (const name of ["Fun", "Real", "Listen"]) {
+  for (const name of ["Fun", "Real"]) {
     const box = await page.getByRole("button", { name, exact: true }).boundingBox();
     expect(box!.height).toBeGreaterThanOrEqual(44);
   }
@@ -86,12 +88,12 @@ test("the picker's controls clear the 44px minimum", async ({ page }) => {
 test("what you tap sits in the thumb's arc, not at the top", async ({ page, isMobile }) => {
   test.skip(!isMobile, "a mouse has no thumb; this is a phone-layout claim");
 
-  // Everything tappable sits in the bottom strip — Fun, Real, and Listen.
+  // Everything tappable sits in the bottom strip — Fun and Real.
   await page.goto("/");
   const height = await page.evaluate(() => window.innerHeight);
   // Below the halfway line, and on screen without scrolling. Both halves matter:
   // "below the middle" alone would pass for a control pushed off the bottom.
-  for (const name of ["Fun", "Real", "Listen"]) {
+  for (const name of ["Fun", "Real"]) {
     const box = await page.getByRole("button", { name, exact: true }).boundingBox();
     expect(box!.y).toBeGreaterThan(height / 2);
     expect(box!.y + box!.height).toBeLessThanOrEqual(height);

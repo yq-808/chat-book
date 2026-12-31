@@ -19,7 +19,7 @@ on your mind?
 
    swipe up for the next one · down to go back
 
-        ( Fun )   ( Real )   ( 🎙 Listen )
+             ( Fun )   ( Real )
 ```
 
 A card and one bottom strip, and that is the whole app. One screen: no tabs, no
@@ -27,9 +27,11 @@ Back and Next, no menu, nowhere else to go — you swipe, the way you already
 swipe everything else. Fun draws the light ones and Real draws the rest, so
 between them they are still the whole notebook.
 
-Tap **Listen** while friends are chatting, tap again when you want an idea, and
-AI listens to the snippet and weaves three ready-to-read-aloud next topics right
-into the same swipeable deck — matching whatever language the table is speaking.
+When `GEMINI_API_KEY` is configured, Chat Book listens continuously in the
+background with no Listen or Record button. Silent windows are skipped locally,
+quiet rooms leave the screen alone, and fresh ready-to-read-aloud next topics
+blend seamlessly into the same swipeable deck while preserving your history —
+matching whatever language the table is speaking.
 
 On a laptop the arrow keys do what the swipe does.
 
@@ -285,7 +287,7 @@ Same shape as its sibling `money-diary`, and for the same reasons.
 ```
 src/
   core/          storage (local + GCS + S3), auth, http, cache, marks, module contract
-  modules/       pick · notebook · marks
+  modules/       pick · notebook · marks · listen
   server/        node:http host — authenticate, find the route, call it
   cli/           argv -> the same module commands
 client/          one page: index.html + main.index.tsx, Vite -> web/dist
@@ -296,11 +298,12 @@ contributes to the picker's pool. Nothing else in the repo knows it exists — t
 server and the CLI both build their tables by walking the enabled ones, so adding
 a feature is one directory and removing one is `MODULES_DISABLED=`.
 
-There are three, and only one of them has a page: `pick` is the app, `notebook`
-is the content it draws from, `marks` is what a tap on the card writes. The
-picker never reads a pack itself — it asks every enabled module what it has and
-deals from what comes back, which is why switching one off is safe rather than a
-special case.
+There are four, and only one of them has a page: `pick` is the app, `notebook`
+is the content it draws from, `marks` is what a tap on the card writes, and
+`listen` turns rolling ambient room audio into fresh next-topic cards when
+`GEMINI_API_KEY` is set. The picker never reads a pack itself — it asks every
+enabled module what it has and deals from what comes back, which is why
+switching one off is safe rather than a special case.
 
 The app used to be larger: a shelf you could browse, a page per person with the
 topics you had ready for them, a list of everything you had liked. All of it
