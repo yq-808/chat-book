@@ -1,21 +1,18 @@
 /**
  * The picker — and the whole of the app's web surface.
  *
- * It owns `/` deliberately. The moment this exists for is one where you have
- * already stopped listening to your own conversation to get your phone out, and
- * a home screen you then have to navigate from is a home screen that has spent
- * the only budget there was. Opening the app deals a card.
+ * Serves `/`, `GET /api/pick`, `GET /api/catalog` for full local Data Layer
+ * hydration, and the `pick` CLI command.
  */
 
 import { sendJson } from "../../core/http.js";
+import { decorate, loadMarks } from "../../core/marks.js";
 import type { ModuleDef } from "../../core/modules.js";
 import type { Depth } from "../../types.js";
 import { asTone, draw } from "./pick.js";
 import { printPick } from "./print.js";
+import type { CatalogResponse } from "./types.js";
 
-/** How many "seen this sitting" refs the route will honour. Beyond this the URL
- *  is doing the work of a session store, badly — and the reshuffle in `draw` is
- *  the right answer to a genuinely exhausted deck anyway. */
 const MAX_EXCLUDE = 60;
 
 const asDepth = (value: string | null): Depth | undefined =>
@@ -34,6 +31,7 @@ export const pickModule: ModuleDef = {
       async handle({ res, url, modules }) {
         const params = url.searchParams;
         const seed = Number(params.get("seed"));
+        const marks = await loadMarks();
 
         const view = await draw(
           modules,
@@ -46,13 +44,31 @@ export const pickModule: ModuleDef = {
             depth: asDepth(params.get("depth")),
             tone: asTone(params.get("tone")),
             seed: Number.isFinite(seed) && params.has("seed") ? seed : undefined,
+            marks,
           }
         );
 
-        // 200 with a null card, not 404. "There is nothing here" is a state the
-        // page renders, not an error — and an empty notebook on first run is the
-        // most likely way to meet it.
         sendJson(res, 200, view);
+      },
+    },
+    {
+      method: "GET",
+      paths: ["/api/catalog"],
+      async handle({ res, modules }) {
+        const [pools, marks] = await Promise.all([
+          Promise.all(modules.filter((m) => m.topics).map((m) => m.topics!({}))),
+          loadMarks(),
+        ]);
+        const cards = decorate(
+          pools.flatMap((pool) => pool.cards),
+          marks
+        );
+        const body: CatalogResponse = {
+          cards,
+          marks,
+          generatedAt: new Date().toISOString(),
+        };
+        sendJson(res, 200, body);
       },
     },
   ],
@@ -62,10 +78,9 @@ export const pickModule: ModuleDef = {
       name: "pick",
       summary: "deal one topic (--pack <id>, --tone fun|real, --depth light|medium|deep)",
       async run({ args }) {
-        // The CLI builds its own module list rather than receiving one: commands
-        // run outside the server, where there is no route context to carry it.
         const { enabledModules } = await import("../../core/modules.js");
         const { ALL_MODULES } = await import("../index.js");
+        const marks = await loadMarks();
 
         const view = await draw(
           enabledModules(ALL_MODULES),
@@ -73,6 +88,7 @@ export const pickModule: ModuleDef = {
           {
             depth: asDepth(typeof args.depth === "string" ? args.depth : null),
             tone: asTone(typeof args.tone === "string" ? args.tone : null),
+            marks,
           }
         );
 

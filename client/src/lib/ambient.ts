@@ -3,18 +3,30 @@
  * deck-blending helpers.
  *
  * Requires zero direct DOM globals so `node:test` can exercise every rolling
- * cycle, backoff curve, tone epoch transition, gesture gate, and deck blend
- * deterministically.
+ * cycle, backoff curve, offline pause/resume, persona context forwarding,
+ * tone epoch transition, gesture gate, and deck blend deterministically.
  */
 
 import {
+  acquireMicrophoneStream,
+  blobToBase64,
   classifyMicError,
+  createSpeechMonitor,
+  queryMicrophonePermission,
+  recordAudioWindow,
+  stopMediaStream,
+  watchMicrophonePermission,
   type MicPermissionState,
   type SpeechMonitor,
   type SpeechMonitorOptions,
   type WindowSpeechActivity,
 } from "./audio";
-import type { ListenSuggestPayload } from "./api";
+import {
+  getListenStatus,
+  suggestFromAudio,
+  type ListenSuggestPayload,
+} from "./api";
+import type { AiPromptContext } from "../data/types";
 import type {
   ListenStatus,
   ListenSuggestResponse,
@@ -188,6 +200,7 @@ export interface AmbientConfig {
   manualReadGraceMs?: number;
   initialTone?: Tone | null;
   initiallyVisible?: boolean;
+  initiallyOnline?: boolean;
 }
 
 export interface AmbientRecordedWindow extends RecordedWindowMeta {
@@ -213,10 +226,61 @@ export interface AmbientDeps<TStream = unknown> {
   ) => Promise<ListenSuggestResponse>;
   queryPermission: () => Promise<MicPermissionState>;
   watchPermission: (onChange: (state: MicPermissionState) => void) => () => void;
-  getRecentOpeners: () => string[];
+  isOnline?: () => boolean;
+  getAiContext?: () => AiPromptContext;
+  getRecentOpeners?: () => string[];
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (id: ReturnType<typeof setTimeout>) => void;
+}
+
+/** Convenience factory wiring real browser audio + API adapters for `Pick.tsx`. */
+export function createBrowserAmbientDeps(options: {
+  isOnline: () => boolean;
+  getAiContext: () => AiPromptContext;
+}): AmbientDeps<MediaStream> {
+  return {
+    getStatus: (signal) => getListenStatus(signal),
+    acquireStream: () => acquireMicrophoneStream(),
+    stopStream: (stream) => stopMediaStream(stream),
+    onStreamEnded: (stream, onEnded) => {
+      const tracks = stream.getTracks();
+      let unwatched = false;
+      const handleEnded = () => {
+        if (unwatched) return;
+        onEnded();
+      };
+      if (tracks.some((track) => track.readyState === "ended")) {
+        queueMicrotask(handleEnded);
+        return () => {
+          unwatched = true;
+        };
+      }
+      for (const track of tracks) {
+        track.addEventListener("ended", handleEnded);
+      }
+      return () => {
+        unwatched = true;
+        for (const track of tracks) {
+          track.removeEventListener("ended", handleEnded);
+        }
+      };
+    },
+    createMonitor: (stream, opts) => createSpeechMonitor(stream, opts),
+    recordWindow: (stream, durationMs) => recordAudioWindow(stream, durationMs),
+    encodeAudio: (recorded) => {
+      if (recorded.audioBase64) return Promise.resolve(recorded.audioBase64);
+      if (!recorded.blob) {
+        return Promise.reject(new Error("Missing recorded audio blob."));
+      }
+      return blobToBase64(recorded.blob);
+    },
+    suggest: (payload, signal) => suggestFromAudio(payload, signal),
+    queryPermission: () => queryMicrophonePermission(),
+    watchPermission: (onChange) => watchMicrophonePermission(onChange),
+    isOnline: options.isOnline,
+    getAiContext: options.getAiContext,
+  };
 }
 
 export interface AmbientCallbacks {
@@ -230,6 +294,7 @@ export interface AmbientController {
   notifyToneChange(nextTone: Tone | null): void;
   notifyUserGesture(): void;
   setVisible(visible: boolean): void;
+  setOnline(online: boolean): void;
 }
 
 export function createAmbientController<TStream = unknown>(
@@ -246,6 +311,9 @@ export function createAmbientController<TStream = unknown>(
   const rmsThreshold = config.rmsThreshold;
   const minActiveFrames = config.minActiveFrames;
 
+  const getStatus = deps.getStatus ?? ((signal) => getListenStatus(signal));
+  const suggest =
+    deps.suggest ?? ((payload, signal) => suggestFromAudio(payload, signal));
   const now = deps.now ?? (() => Date.now());
   const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = deps.clearTimer ?? ((id) => clearTimeout(id));
@@ -253,6 +321,8 @@ export function createAmbientController<TStream = unknown>(
   let started = false;
   let stopped = false;
   let visible = config.initiallyVisible ?? true;
+  let online =
+    config.initiallyOnline ?? (deps.isOnline ? deps.isOnline() : true);
   let runToken = 0;
 
   let tone: Tone | null = config.initialTone ?? null;
@@ -284,6 +354,11 @@ export function createAmbientController<TStream = unknown>(
   let unsupported = false;
   let startingStream = false;
 
+  function isActive(): boolean {
+    const currentlyOnline = online && (deps.isOnline ? deps.isOnline() : true);
+    return !stopped && visible && currentlyOnline;
+  }
+
   function emitMicStatus(next: AmbientMicStatus): void {
     if (micStatus === next) return;
     micStatus = next;
@@ -312,7 +387,7 @@ export function createAmbientController<TStream = unknown>(
 
   function sleepCancellable(token: number, ms: number): Promise<void> {
     clearRetryTimer();
-    if (ms <= 0 || stopped || !visible || token !== runToken) {
+    if (ms <= 0 || !isActive() || token !== runToken) {
       return Promise.resolve();
     }
     return new Promise((resolve) => {
@@ -336,10 +411,10 @@ export function createAmbientController<TStream = unknown>(
 
   function scheduleRetry(token: number, delayMs: number): void {
     clearRetryTimer();
-    if (stopped || !visible || token !== runToken) return;
+    if (!isActive() || token !== runToken) return;
     retryTimer = setTimer(() => {
       retryTimer = null;
-      if (stopped || !visible || token !== runToken) return;
+      if (!isActive() || token !== runToken) return;
       void runPipeline(token, false);
     }, Math.max(0, delayMs));
   }
@@ -370,10 +445,13 @@ export function createAmbientController<TStream = unknown>(
     token: number,
     recorded: AmbientRecordedWindow
   ): Promise<void> {
+    if (!isActive()) return;
     const requestEpoch = toneEpoch;
     const requestTone = tone;
     const requestPreviousHeard = previousHeard || undefined;
-    const recentOpeners = deps.getRecentOpeners();
+    const aiCtx = deps.getAiContext?.();
+    const recentOpeners =
+      aiCtx?.recentOpeners ?? deps.getRecentOpeners?.() ?? [];
 
     const ac = new AbortController();
     activeSuggestAborts.add(ac);
@@ -381,7 +459,7 @@ export function createAmbientController<TStream = unknown>(
 
     try {
       const audioBase64 = await deps.encodeAudio(recorded);
-      if (stopped || !visible || token !== runToken || requestEpoch !== toneEpoch) return;
+      if (!isActive() || token !== runToken || requestEpoch !== toneEpoch) return;
 
       const payload: ListenSuggestPayload = {
         audioBase64,
@@ -390,9 +468,18 @@ export function createAmbientController<TStream = unknown>(
       };
       if (requestTone) payload.tone = requestTone;
       if (requestPreviousHeard) payload.previousHeard = requestPreviousHeard;
+      if (aiCtx?.dislikedOpeners && aiCtx.dislikedOpeners.length > 0) {
+        payload.dislikedOpeners = aiCtx.dislikedOpeners;
+      }
+      if (aiCtx?.cooldownOpeners && aiCtx.cooldownOpeners.length > 0) {
+        payload.cooldownOpeners = aiCtx.cooldownOpeners;
+      }
+      if (aiCtx?.userPersona) {
+        payload.userPersona = aiCtx.userPersona;
+      }
 
-      const result = await deps.suggest(payload, ac.signal);
-      if (stopped || !visible || token !== runToken || requestEpoch !== toneEpoch) return;
+      const result = await suggest(payload, ac.signal);
+      if (!isActive() || token !== runToken || requestEpoch !== toneEpoch) return;
 
       consecutiveFailures = 0;
       cooldownUntil = 0;
@@ -401,7 +488,7 @@ export function createAmbientController<TStream = unknown>(
       previousHeard = result.heard;
       callbacks.onSuggestions(result, requestEpoch);
     } catch {
-      if (stopped || !visible || token !== runToken || requestEpoch !== toneEpoch) return;
+      if (!isActive() || token !== runToken || requestEpoch !== toneEpoch) return;
       recordFailure();
     } finally {
       activeSuggestAborts.delete(ac);
@@ -412,11 +499,11 @@ export function createAmbientController<TStream = unknown>(
   }
 
   async function loopWindows(token: number): Promise<void> {
-    while (!stopped && visible && token === runToken && stream !== null && monitor !== null) {
+    while (isActive() && token === runToken && stream !== null && monitor !== null) {
       const remaining = cooldownUntil - now();
       if (remaining > 0) {
         await sleepCancellable(token, remaining);
-        if (stopped || !visible || token !== runToken || stream === null || monitor === null) {
+        if (!isActive() || token !== runToken || stream === null || monitor === null) {
           return;
         }
       }
@@ -429,14 +516,14 @@ export function createAmbientController<TStream = unknown>(
         recorded = await rec.promise;
       } catch {
         if (activeRecording === rec) activeRecording = null;
-        if (stopped || !visible || token !== runToken) return;
+        if (!isActive() || token !== runToken) return;
         const delay = recordFailure();
         await sleepCancellable(token, delay);
         continue;
       }
 
       if (activeRecording === rec) activeRecording = null;
-      if (stopped || !visible || token !== runToken || monitor === null) return;
+      if (!isActive() || token !== runToken || monitor === null) return;
 
       const activity = monitor.consumeWindowActivity();
       if (shouldSkipWindow(recorded, activity, minRecordMs, minAudioBytes)) continue;
@@ -448,7 +535,7 @@ export function createAmbientController<TStream = unknown>(
   }
 
   async function runPipeline(token: number, fromGesture: boolean): Promise<void> {
-    if (stopped || !visible || token !== runToken || unsupported) return;
+    if (!isActive() || token !== runToken || unsupported) return;
 
     if (!statusChecked) {
       statusAbort?.abort();
@@ -457,16 +544,16 @@ export function createAmbientController<TStream = unknown>(
 
       let status: ListenStatus;
       try {
-        status = await deps.getStatus(ac.signal);
+        status = await getStatus(ac.signal);
       } catch {
         if (statusAbort === ac) statusAbort = null;
-        if (stopped || !visible || token !== runToken) return;
+        if (!isActive() || token !== runToken) return;
         scheduleRetry(token, recordFailure());
         return;
       }
 
       if (statusAbort === ac) statusAbort = null;
-      if (stopped || !visible || token !== runToken) return;
+      if (!isActive() || token !== runToken) return;
 
       statusChecked = true;
       configured = status.configured;
@@ -493,10 +580,9 @@ export function createAmbientController<TStream = unknown>(
       } catch (err) {
         startingStream = false;
         const elapsedMs = Math.max(0, now() - acquireStartedAt);
-        if (stopped || !visible || token !== runToken) {
+        if (!isActive() || token !== runToken) {
           if (
-            !stopped &&
-            visible &&
+            isActive() &&
             stream === null &&
             !startingStream &&
             !awaitingGesture &&
@@ -509,10 +595,9 @@ export function createAmbientController<TStream = unknown>(
         }
 
         const permissionState = await deps.queryPermission().catch(() => "unknown" as const);
-        if (stopped || !visible || token !== runToken) {
+        if (!isActive() || token !== runToken) {
           if (
-            !stopped &&
-            visible &&
+            isActive() &&
             stream === null &&
             !startingStream &&
             !awaitingGesture &&
@@ -550,7 +635,7 @@ export function createAmbientController<TStream = unknown>(
                 unwatchPermission();
                 unwatchPermission = null;
               }
-              if (visible) void runPipeline(runToken, false);
+              if (isActive()) void runPipeline(runToken, false);
             });
           }
           return;
@@ -561,11 +646,10 @@ export function createAmbientController<TStream = unknown>(
       }
 
       startingStream = false;
-      if (stopped || !visible || token !== runToken) {
+      if (!isActive() || token !== runToken) {
         deps.stopStream(acquired);
         if (
-          !stopped &&
-          visible &&
+          isActive() &&
           stream === null &&
           !startingStream &&
           !awaitingGesture &&
@@ -597,7 +681,7 @@ export function createAmbientController<TStream = unknown>(
       }
       unwatchStreamEnded =
         deps.onStreamEnded?.(acquired, () => {
-          if (stopped || !visible || token !== runToken) return;
+          if (!isActive() || token !== runToken) return;
           teardownCapture();
           emitMicStatus("idle");
           scheduleRetry(token, recordFailure());
@@ -614,8 +698,11 @@ export function createAmbientController<TStream = unknown>(
       if (started && !stopped) return;
       started = true;
       stopped = false;
+      if (deps.isOnline) {
+        online = deps.isOnline();
+      }
       runToken += 1;
-      if (visible) void runPipeline(runToken, false);
+      if (isActive()) void runPipeline(runToken, false);
     },
 
     stop() {
@@ -641,7 +728,7 @@ export function createAmbientController<TStream = unknown>(
 
     notifyUserGesture() {
       monitor?.resume();
-      if (stopped || !visible || unsupported) return;
+      if (!isActive() || unsupported) return;
       if (awaitingGesture && stream === null) {
         awaitingGesture = false;
         void runPipeline(runToken, true);
@@ -659,7 +746,25 @@ export function createAmbientController<TStream = unknown>(
         abortAllSuggests();
         teardownCapture();
         emitMicStatus("idle");
-      } else if (started && !stopped) {
+      } else if (started && !stopped && isActive()) {
+        void runPipeline(runToken, false);
+      }
+    },
+
+    setOnline(nextOnline: boolean) {
+      if (online === nextOnline) return;
+      online = nextOnline;
+      runToken += 1;
+
+      if (!online) {
+        statusAbort?.abort();
+        statusAbort = null;
+        abortAllSuggests();
+        teardownCapture();
+        emitMicStatus("idle");
+      } else if (started && !stopped && isActive()) {
+        consecutiveFailures = 0;
+        cooldownUntil = 0;
         void runPipeline(runToken, false);
       }
     },

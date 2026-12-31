@@ -1,5 +1,6 @@
-/** The shape the picker's one page renders. */
+/** The shapes the picker's one page and local Data Layer consume. */
 
+import type { Marks } from "../../core/marks.js";
 import type { Depth, TopicCard } from "../../types.js";
 import type { Tone } from "./pick.js";
 
@@ -17,4 +18,10 @@ export interface PickView {
     /** Which side of the page's one dimension the draw was made on. */
     tone?: Tone;
   };
+}
+
+export interface CatalogResponse {
+  cards: TopicCard[];
+  marks: Marks;
+  generatedAt: string;
 }

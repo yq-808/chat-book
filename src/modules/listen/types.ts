@@ -5,10 +5,20 @@
  * (and this module imports no sibling module either).
  */
 
-import type { TopicCard } from "../../types.js";
+import type { Depth, TopicCard } from "../../types.js";
 
 /** Coarse tone preference matching the picker's Fun / Real buttons. */
 export type ListenTone = "fun" | "real";
+
+/** Compact user style persona summary passed to guide AI suggestions & pivots. */
+export interface UserPersonaPromptHint {
+  summary?: string;
+  preferredDepths?: Depth[];
+  preferredThemes?: string[];
+  avoidedThemes?: string[];
+  styleTags?: string[];
+  avoidedStyles?: string[];
+}
 
 export interface ListenSuggestRequest {
   /** Base64-encoded audio recorded from the room (raw base64 or data URL). */
@@ -21,6 +31,12 @@ export interface ListenSuggestRequest {
   recentOpeners?: string[];
   /** Optional 1-line summary from the prior ambient cycle for conversation continuity. */
   previousHeard?: string;
+  /** Openers the holder explicitly disliked so similar topics are strongly avoided. */
+  dislikedOpeners?: string[];
+  /** Recently liked openers currently on resurfacing cooldown (generate fresh variations, not repeats). */
+  cooldownOpeners?: string[];
+  /** Cumulative inferred user style profile guiding tone, depth, and serendipitous pivots. */
+  userPersona?: UserPersonaPromptHint;
 }
 
 export interface ListenSuggestResponse {

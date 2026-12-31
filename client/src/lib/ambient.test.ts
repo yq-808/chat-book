@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  getCatalog,
   getListenStatus,
   getPick,
   setMark,
   suggestFromAudio as apiSuggestFromAudio,
+  syncFeedback,
 } from "./api";
 import {
   classifyMicError,
@@ -511,6 +513,9 @@ describe("createSpeechMonitor & recordAudioWindow (A-4, A-6, C-4)", () => {
     const g = globalThis as unknown as { MediaRecorder?: unknown };
     const prevRecorder = g.MediaRecorder;
     let lastInstance: StubMediaRecorder | null = null;
+    const recordInstance = (inst: StubMediaRecorder): void => {
+      lastInstance = inst;
+    };
 
     class StubMediaRecorder {
       static isTypeSupported(mime: string): boolean {
@@ -524,7 +529,7 @@ describe("createSpeechMonitor & recordAudioWindow (A-4, A-6, C-4)", () => {
 
       constructor(_stream: unknown, init?: { mimeType?: string }) {
         if (init?.mimeType) this.mimeType = init.mimeType;
-        lastInstance = this;
+        recordInstance(this);
       }
       start(): void {
         this.state = "recording";
@@ -968,10 +973,106 @@ describe("createAmbientController", () => {
     assert.equal(h.handles.length, afterHide + 1);
     h.controller.stop();
   });
+
+  it("pauses cleanly while offline without backoff penalties, resumes on setOnline(true), and forwards getAiContext", async () => {
+    const scheduler = createFakeScheduler();
+    let online = false;
+    let statusCalls = 0;
+    let stopCalls = 0;
+    const handles: FakeHandle[] = [];
+    const suggestCalls: ListenSuggestPayload[] = [];
+
+    const controller = createAmbientController(
+      {
+        getStatus: async () => {
+          statusCalls += 1;
+          return makeStatus(true);
+        },
+        acquireStream: async () => ({ id: "s-online" }),
+        stopStream: () => {
+          stopCalls += 1;
+        },
+        createMonitor: (): SpeechMonitor => ({
+          resume: () => {},
+          consumeWindowActivity: () => act(true),
+          close: () => {},
+        }),
+        recordWindow: () => {
+          const h = makeHandle();
+          handles.push(h);
+          return { promise: h.promise, cancel: h.cancel };
+        },
+        encodeAudio: async (r) => r.audioBase64 ?? "AQID".repeat(64),
+        suggest: async (p) => {
+          suggestCalls.push(p);
+          return makeSuggestRes("heard-ctx", [makeCard("ctx-1", "AI context idea")]);
+        },
+        queryPermission: async () => "granted",
+        watchPermission: () => () => {},
+        isOnline: () => online,
+        getAiContext: () => ({
+          recentOpeners: ["Recent deck opener?"],
+          dislikedOpeners: ["Disliked work opener?"],
+          cooldownOpeners: ["Recently liked opener?"],
+          userPersona: {
+            summary: "Light & playful · Hypotheticals",
+            preferredDepths: ["light"],
+            preferredThemes: ["Hypotheticals"],
+            avoidedThemes: ["Work"],
+          },
+        }),
+        now: scheduler.now,
+        setTimer: scheduler.setTimer,
+        clearTimer: scheduler.clearTimer,
+      },
+      {
+        onSuggestions: () => {},
+      },
+      {
+        windowMs: 500,
+        minRecordMs: 100,
+        minAudioBytes: 100,
+        backoffBaseMs: 200,
+        backoffMaxMs: 1_000,
+        initiallyOnline: false,
+      }
+    );
+
+    controller.start();
+    await flush();
+    assert.equal(statusCalls, 0);
+    assert.equal(handles.length, 0);
+    assert.deepEqual(scheduler.activeDelays(), []);
+
+    online = true;
+    controller.setOnline(true);
+    await flush();
+    assert.equal(statusCalls, 1);
+    assert.equal(handles.length, 1);
+
+    handles[0]?.resolve(win());
+    await flush();
+    assert.equal(suggestCalls.length, 1);
+    assert.deepEqual(suggestCalls[0]?.recentOpeners, ["Recent deck opener?"]);
+    assert.deepEqual(suggestCalls[0]?.dislikedOpeners, ["Disliked work opener?"]);
+    assert.deepEqual(suggestCalls[0]?.cooldownOpeners, ["Recently liked opener?"]);
+    assert.equal(
+      suggestCalls[0]?.userPersona?.summary,
+      "Light & playful · Hypotheticals"
+    );
+
+    online = false;
+    controller.setOnline(false);
+    await flush();
+    assert.equal(stopCalls, 1);
+    assert.deepEqual(scheduler.activeDelays(), []);
+
+    controller.stop();
+  });
 });
 
 describe("apiFetch IAP 401 reload policy (B-7)", () => {
-  it("suppresses window.location.reload() on background ambient 401s while keeping reload on foreground calls", async () => {
+  it("suppresses window.location.reload() on background ambient & sync 401s while keeping reload on foreground calls", async () => {
     const g = globalThis as unknown as {
       fetch: typeof fetch;
       window?: unknown;
@@ -1008,6 +1109,12 @@ describe("apiFetch IAP 401 reload policy (B-7)", () => {
         apiSuggestFromAudio({ audioBase64: "AQID", mimeType: "audio/webm" }),
         /IAP session expired/
       );
+      assert.equal(reloads, 0);
+
+      await assert.rejects(getCatalog(), /IAP session expired/);
+      assert.equal(reloads, 0);
+
+      await assert.rejects(syncFeedback([]), /IAP session expired/);
       assert.equal(reloads, 0);
 
       await assert.rejects(getPick(), /IAP session expired/);

@@ -1,31 +1,16 @@
 /*
  * The topic card — the one component the whole app exists to render.
  *
- * One size, set to be read across a table rather than scanned in a list. There
- * used to be a smaller variant for the shelf and a person's page; both pages are
- * gone, and a size flag with one caller is a branch nobody reads.
+ * One size, set to be read across a table rather than scanned in a list.
  */
 
 .topic {
   position: relative;
   border-radius: var(--radius);
   border: 1px solid var(--rule);
-  /* The paper. It used to come from the ruled-lines gradient, which is why this
-     line is here and not in the shorthand above — the rules went, the stock
-     stayed. Without it the card would take the page's own background and stop
-     reading as a card at all. */
   background: var(--paper);
   box-shadow: var(--shadow);
-  padding: var(--s5) var(--s5) var(--s5) var(--s6);
-  /*
-   * The margin rule of a school exercise book — the one thing left of the ruled
-   * paper, and the one worth keeping: it says "written down" without putting
-   * anything behind the words.
-   *
-   * Drawn as a border rather than as a background so it cannot be mistaken for
-   * content, and restated AFTER the `border` shorthand above, which resets all
-   * four edges.
-   */
+  padding: var(--s4) var(--s5) var(--s4) var(--s5);
   border-left: 2px solid color-mix(in srgb, var(--margin-red) 55%, transparent);
 }
 
@@ -33,7 +18,7 @@
   border-left-color: color-mix(in srgb, var(--accent) 65%, transparent);
 }
 
-/* The source line: which pack this came from. */
+/* The source line: which pack this came from, plus calm 👍 / 👎 feedback. */
 .topic .from {
   display: flex;
   align-items: center;
@@ -44,6 +29,7 @@
   text-transform: uppercase;
   color: var(--ink-faint);
   margin-bottom: var(--s2);
+  min-width: 0;
 }
 .topic.from-ai .from {
   text-transform: none;
@@ -61,8 +47,6 @@
   letter-spacing: 0;
   flex: none;
 }
-/* Pushed right, so the like shares the source line rather than costing a row of
-   its own. */
 .topic .from .end {
   margin-left: auto;
   display: flex;
@@ -79,45 +63,37 @@
   background: var(--accent-soft);
   padding: 2px 7px;
   border-radius: 999px;
+  white-space: nowrap;
 }
 
 .topic .opener {
   font-family: var(--font-read);
-  font-size: 23px;
-  line-height: 33px;
+  font-size: 22px;
+  line-height: 31px;
   font-weight: 500;
   letter-spacing: -0.005em;
   color: var(--ink);
   margin: 0;
-  /* An opener is a sentence someone will read out. Hyphenation would break it
-     mid-word, which is exactly the stumble the app is trying to prevent. */
   hyphens: none;
+  overflow-wrap: break-word;
 }
 
-/*
- * The follow-ups.
- *
- * Shown rather than hidden behind a tap, and the reason is the failure they
- * exist for: one question buys thirty seconds, and the silence comes back while
- * your phone is now in your pocket. Having the next two already on screen is the
- * difference between a topic and a conversation.
- */
 .topic .next {
   list-style: none;
-  margin: var(--s4) 0 0;
+  margin: var(--s3) 0 0;
   padding: 0;
   border-top: 1px dashed var(--rule);
-  padding-top: var(--s4);
+  padding-top: var(--s3);
 }
 .topic .next li {
   position: relative;
   padding-left: 18px;
-  font-size: 14.5px;
-  line-height: 1.55;
+  font-size: 14px;
+  line-height: 1.5;
   color: var(--ink-soft);
 }
 .topic .next li + li {
-  margin-top: 7px;
+  margin-top: 6px;
 }
 .topic .next li::before {
   content: "→";
@@ -127,43 +103,51 @@
 }
 
 /*
- * The like, alone in the card's top row.
+ * Reversible 👍 and 👎 marks in the card's top row.
  *
- * The ONE named exception to the 44px rule — it used to be two, before "Used it"
- * was removed. The rule protects actions whose cost is attention you do not
- * have, because you are looking at people rather than at the screen; a like is a
- * reversible mark, so a miss writes something a second tap undoes. Everything
- * that moves you through the deck is still 44, and `phone.spec.ts` holds it
- * there.
+ * Overrides theme.css's global 44px bordered button rule: muted grayscale when
+ * off, clear natural colour when active, zero visual noise.
  */
-.like-btn {
+.like-btn,
+.dislike-btn {
   min-height: 0;
-  padding: 6px;
-  margin: -6px;
+  min-width: 0;
+  padding: 5px;
+  margin: -5px 0;
   line-height: 1;
-  font-size: 17px;
+  font-size: 16px;
   border: none;
   background: none;
   box-shadow: none;
-  /* Off is the same thumb with its colour taken away, on is the thumb as drawn.
-     An emoji has no hollow form to switch to, so the two states are grey and
-     not-grey — which is still a difference you can read at arm's length without
-     looking straight at it. */
   filter: grayscale(1);
-  opacity: 0.5;
+  opacity: 0.48;
 }
-.like-btn.on {
+.like-btn.on,
+.dislike-btn.on {
   filter: none;
   opacity: 1;
 }
-.like-btn:hover:not(:disabled) {
+.like-btn:hover:not(:disabled),
+.dislike-btn:hover:not(:disabled) {
   border: none;
   background: none;
+  opacity: 0.8;
+}
+.like-btn.on:hover:not(:disabled),
+.dislike-btn.on:hover:not(:disabled) {
+  opacity: 1;
 }
 
 @media (min-width: 720px) {
+  .topic {
+    padding: var(--s5) var(--s5) var(--s5) var(--s6);
+  }
   .topic .opener {
     font-size: 25px;
     line-height: 36px;
+  }
+  .topic .next {
+    margin-top: var(--s4);
+    padding-top: var(--s4);
   }
 }

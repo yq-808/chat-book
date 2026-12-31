@@ -25,15 +25,12 @@ export function loadPacks(): Promise<{ packs: Pack[]; problems: string[] }> {
     const packs: Pack[] = [];
     const problems: string[] = [];
 
-    // Read in parallel: a dozen packs against a bucket is a dozen round trips,
-    // and doing them in sequence is the difference between one latency and
-    // twelve of them stacked.
     const raws = await Promise.all(
       keys.map(async (key) => ({ key, raw: await store.get(key) }))
     );
 
     for (const { key, raw } of raws) {
-      if (raw === null) continue; // listed then deleted — nothing to report
+      if (raw === null) continue;
       const id = key.slice(PREFIX.length, -".json".length);
       try {
         packs.push(parsePack(raw, id));
@@ -57,19 +54,6 @@ export function loadPack(id: string): Promise<Pack | null> {
   });
 }
 
-/**
- * Validates one pack file.
- *
- * Strict about the two fields the app cannot work without — an id and a topic
- * with something to say — and forgiving about the rest, because these files are
- * written by a person. A missing emoji is a blank tile; a missing `opener` is a
- * card that hands you nothing at the exact moment you needed something, which is
- * worse than the pack not loading at all.
- *
- * `id` comes from the KEY rather than the body: the file's location is what the
- * links point at, and a body claiming a different id would produce a pack that
- * renders but cannot be opened.
- */
 export function parsePack(raw: string, id: string): Pack {
   const body = JSON.parse(raw) as Partial<Pack>;
   if (!body || typeof body !== "object") throw new Error("not an object");
@@ -78,8 +62,6 @@ export function parsePack(raw: string, id: string): Pack {
   const topics = body.topics.map((topic, i) => parseTopic(topic, `topics[${i}]`));
   const seen = new Set<string>();
   for (const topic of topics) {
-    // Two topics sharing an id share a like, so one would
-    // silently mark the other.
     if (seen.has(topic.id)) throw new Error(`duplicate topic id: ${topic.id}`);
     seen.add(topic.id);
   }
@@ -93,7 +75,6 @@ export function parsePack(raw: string, id: string): Pack {
   };
 }
 
-/** Validates one topic. */
 export function parseTopic(input: unknown, where: string): Topic {
   const topic = input as Partial<Topic>;
   if (!topic || typeof topic !== "object") throw new Error(`${where}: not an object`);
@@ -141,7 +122,6 @@ export async function allPackCards(): Promise<TopicCard[]> {
 /** The shelf. */
 export async function shelfView(): Promise<ShelfView> {
   const [{ packs, problems }, marks] = await Promise.all([loadPacks(), loadMarks()]);
-  const liked = new Set(marks.liked);
 
   const summaries: PackSummary[] = packs.map((pack) => ({
     id: pack.id,
@@ -149,7 +129,7 @@ export async function shelfView(): Promise<ShelfView> {
     blurb: pack.blurb,
     emoji: pack.emoji,
     count: pack.topics.length,
-    liked: pack.topics.filter((t) => liked.has(refOf(pack.id, t.id))).length,
+    liked: pack.topics.filter((t) => Boolean(marks.liked[refOf(pack.id, t.id)])).length,
   }));
 
   return { packs: summaries, problems };

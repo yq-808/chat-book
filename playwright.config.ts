@@ -31,6 +31,12 @@ export default defineConfig({
 
   use: {
     baseURL: `http://127.0.0.1:${PORT}`,
+    // Default to blocking Service Worker network interception in specs that use
+    // frame-level `page.route()` (especially on Playwright WebKit, where an
+    // active SW controller bypasses `page.route()`). Real `/sw.js` registration
+    // and offline `page.reload()` run under `serviceWorkers: "allow"` in
+    // `offline.spec.ts`.
+    serviceWorkers: "block",
     // Pinned, because the pages render dates through `toLocaleDateString` and
     // the local UTC offset: without these, the expected strings are the
     // developer's machine rather than the app.

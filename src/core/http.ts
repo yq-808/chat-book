@@ -10,13 +10,39 @@ import { readFile } from "node:fs/promises";
 import { extname, join, normalize, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-export function sendJson(res: ServerResponse, status: number, body: unknown): void {
+export function sendJson(
+  res: ServerResponse,
+  status: number,
+  body: unknown,
+  extraHeaders?: Record<string, string>
+): void {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
+    ...extraHeaders,
   });
   res.end(payload);
+}
+
+/**
+ * Sends a 413 response with `Connection: close` and safely tears down any
+ * unread request stream once the response flushes so keep-alive sockets never
+ * parse leftover payload bytes as the next request.
+ */
+export function sendPayloadTooLarge(
+  res: ServerResponse,
+  req: IncomingMessage,
+  error: string
+): void {
+  if (typeof res.once === "function") {
+    res.once("finish", () => {
+      if (!req.complete && typeof req.destroy === "function") {
+        req.destroy();
+      }
+    });
+  }
+  sendJson(res, 413, { error }, { connection: "close" });
 }
 
 /** Sends a 401 that makes a browser show its native login prompt. */
@@ -91,15 +117,6 @@ export async function readBody(
   }
 }
 
-/**
- * Extensions the static handler will serve out of web/dist, with their types.
- *
- * Deliberately NOT `.html`. One build serves every configuration, so serving
- * HTML from here would let any file Vite happened to emit become a URL — the
- * module registry says 404, the file system says 200, and the file system wins
- * because it is asked last. Pages are served only through `sendPage`, off the
- * module page table.
- */
 const CONTENT_TYPES: Record<string, string> = {
   ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -120,17 +137,16 @@ export async function sendPage(
   file: string
 ): Promise<void> {
   const html = await readFile(join(distDir, file), "utf8");
-  res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+  res.writeHead(200, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-cache",
+  });
   res.end(html);
 }
 
 /**
- * Serves a built asset (Vite's hashed JS/CSS, etc.), returning false when there
- * is no such file so the caller can fall through to a 404.
- *
- * The requested path is decoded, joined under `distDir` and confined to it, so a
- * `../` cannot escape the build directory. Runs behind the same auth gate as
- * every other route.
+ * Serves a built asset (Vite's hashed JS/CSS, `/sw.js`, etc.), returning false
+ * when there is no such file so the caller can fall through to a 404.
  */
 export async function serveStatic(
   pathname: string,
@@ -157,11 +173,16 @@ export async function serveStatic(
   }
 
   // Vite fingerprints filenames under assets/, so those can be cached forever.
+  // Root assets such as `/sw.js` use `no-cache` so Service Worker updates activate cleanly.
   const immutable = resolved.startsWith(join(distDir, "assets") + sep);
-  res.writeHead(200, {
+  const headers: Record<string, string> = {
     "content-type": type,
     "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
-  });
+  };
+  if (decoded === "/sw.js" || pathname === "/sw.js") {
+    headers["service-worker-allowed"] = "/";
+  }
+  res.writeHead(200, headers);
   res.end(body);
   return true;
 }

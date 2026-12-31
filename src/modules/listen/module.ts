@@ -3,14 +3,16 @@
  *
  * Records a short snippet of what friends are talking about on the phone and
  * asks Google AI Studio's free-tier Gemini API for 3 ready-to-read-aloud next
- * topics that naturally continue or widen the conversation.
- *
- * No page of its own — the picker stays a single screen. Disabling this module
- * (`MODULES_DISABLED=listen`) cleanly removes both routes without touching the
- * server or the notebook.
+ * topics that balance conversational-cue bridges with persona-guided pivots.
  */
 
-import { BodyTooLargeError, InvalidJsonError, readBody, sendJson } from "../../core/http.js";
+import {
+  BodyTooLargeError,
+  InvalidJsonError,
+  readBody,
+  sendJson,
+  sendPayloadTooLarge,
+} from "../../core/http.js";
 import type { ModuleDef } from "../../core/modules.js";
 import {
   asListenTone,
@@ -19,8 +21,11 @@ import {
   ListenUpstreamError,
   MAX_AUDIO_BYTES,
   MAX_LISTEN_BODY_BYTES,
+  sanitizeCooldownOpeners,
+  sanitizeDislikedOpeners,
   sanitizePreviousHeard,
   sanitizeRecentOpeners,
+  sanitizeUserPersona,
   suggestFromAudio,
   validateAudioInput,
 } from "./gemini.js";
@@ -53,7 +58,11 @@ export const listenModule: ModuleDef = {
           });
         } catch (err) {
           if (err instanceof BodyTooLargeError) {
-            sendJson(res, 413, { error: "Recording is too large — keep clips under a minute." });
+            sendPayloadTooLarge(
+              res,
+              req,
+              "Recording is too large — keep clips under a minute."
+            );
             return;
           }
           if (err instanceof InvalidJsonError) {
@@ -69,6 +78,9 @@ export const listenModule: ModuleDef = {
           tone?: unknown;
           recentOpeners?: unknown;
           previousHeard?: unknown;
+          dislikedOpeners?: unknown;
+          cooldownOpeners?: unknown;
+          userPersona?: unknown;
         };
 
         const validated = validateAudioInput(body.audioBase64, body.mimeType);
@@ -91,6 +103,9 @@ export const listenModule: ModuleDef = {
               tone: asListenTone(body.tone),
               recentOpeners: sanitizeRecentOpeners(body.recentOpeners),
               previousHeard: sanitizePreviousHeard(body.previousHeard),
+              dislikedOpeners: sanitizeDislikedOpeners(body.dislikedOpeners),
+              cooldownOpeners: sanitizeCooldownOpeners(body.cooldownOpeners),
+              userPersona: sanitizeUserPersona(body.userPersona),
             },
             { signal: ac.signal }
           );

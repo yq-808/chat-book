@@ -186,7 +186,9 @@ test("a like tapped on the picker survives going back to the card", async ({ pag
     // The like lights up optimistically, so waiting for the response — not the
     // label — is what makes this a real claim. See the note in `saved.spec.ts`.
     const saved = page.waitForResponse(
-      (res) => res.url().includes("/api/marks") && res.request().method() === "POST"
+      (res) =>
+        (res.url().includes("/api/feedback/sync") || res.url().includes("/api/marks")) &&
+        res.request().method() === "POST"
     );
     await like.click();
     await saved;

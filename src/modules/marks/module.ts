@@ -1,25 +1,47 @@
 /**
- * Likes.
- *
- * Thin by design: the store shape and the write path live in `core/marks.ts`,
- * because the picker reads marks and may not import this one. What is left here
- * is the single route the one tap on the card POSTs to.
- *
- * There is no page and no GET. A list of everything you have liked was a
- * destination, and this app is one screen — a like's whole job is to make a
- * topic come up more often, and that is read by the draw, not by a reader.
- *
- * A tap writes in two places. `marks/index.json` is the live state the picker
- * weights on; `core/firestore.ts` appends a dated, attributed row to a history
- * nothing reads yet. The second is a side-record and cannot fail the first.
+ * Feedback marks HTTP routes:
+ * - POST /api/marks (supports legacy `{ ref, liked }` and rich `{ ref, kind, ... }`)
+ * - POST /api/feedback/sync (idempotent batch replay for queued offline feedback)
  */
 
 import { requestUser } from "../../core/auth.js";
 import { recordLike } from "../../core/firestore.js";
-import { readBody, sendJson } from "../../core/http.js";
-import { setLiked } from "../../core/marks.js";
+import {
+  BodyTooLargeError,
+  InvalidJsonError,
+  readBody,
+  sendJson,
+  sendPayloadTooLarge,
+} from "../../core/http.js";
+import {
+  applyFeedback,
+  applyFeedbackBatch,
+  isValidRef,
+  MAX_SYNC_EVENTS,
+  type FeedbackSyncEvent,
+  type MarkActionKind,
+} from "../../core/marks.js";
 import type { ModuleDef } from "../../core/modules.js";
-import { parseRef } from "../../core/refs.js";
+import type { Depth } from "../../types.js";
+
+const VALID_DEPTHS = new Set<Depth>(["light", "medium", "deep"]);
+const FIRESTORE_CONCURRENCY = 10;
+
+function asDepth(value: unknown): Depth | undefined {
+  return typeof value === "string" && VALID_DEPTHS.has(value as Depth)
+    ? (value as Depth)
+    : undefined;
+}
+
+function parseMarkKind(body: Record<string, unknown>): MarkActionKind | null {
+  if (body.kind === "like" || body.kind === "dislike" || body.kind === "clear") {
+    return body.kind;
+  }
+  if (typeof body.liked === "boolean") {
+    return body.liked ? "like" : "clear";
+  }
+  return null;
+}
 
 export const marksModule: ModuleDef = {
   id: "marks",
@@ -30,37 +52,169 @@ export const marksModule: ModuleDef = {
       method: "POST",
       paths: ["/api/marks"],
       async handle({ req, res }) {
-        const body = (await readBody(req)) as { ref?: string; liked?: boolean };
+        let raw: unknown;
+        try {
+          raw = await readBody(req, { maxBytes: 32 * 1024, strictJson: true });
+        } catch (err) {
+          if (err instanceof BodyTooLargeError) {
+            sendPayloadTooLarge(res, req, "Mark payload too large.");
+            return;
+          }
+          if (err instanceof InvalidJsonError) {
+            sendJson(res, 400, { error: "Expected a JSON request body." });
+            return;
+          }
+          throw err;
+        }
 
-        // The ref becomes a key inside the stored marks object, so it is checked
-        // for shape rather than trusted — a malformed one would be a mark that
-        // can be written and never matched.
-        if (typeof body.ref !== "string" || !parseRef(body.ref)) {
-          sendJson(res, 400, { error: 'Expected { ref: "pack:<id>/<topic>" }' });
+        const body = (
+          raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}
+        ) as Record<string, unknown>;
+
+        if (!isValidRef(body.ref)) {
+          sendJson(res, 400, {
+            error: 'Expected { ref: "pack:<id>/<topic>" | "ai:<id>" }',
+          });
           return;
         }
-        if (typeof body.liked !== "boolean") {
-          sendJson(res, 400, { error: "Expected liked to be a boolean" });
+
+        const kind = parseMarkKind(body);
+        if (!kind) {
+          sendJson(res, 400, {
+            error: 'Expected liked boolean or kind ("like" | "dislike" | "clear")',
+          });
           return;
         }
 
-        await setLiked(body.ref, body.liked);
-
-        // The history, after the mark that matters has landed. `recordLike`
-        // never rejects and is a no-op unless FIRESTORE_PROJECT is set, so this
-        // can neither fail the like nor slow down a laptop. Awaited rather than
-        // detached: Cloud Run throttles CPU once the response is sent.
-        await recordLike({
-          user: requestUser(req.headers),
+        const result = await applyFeedback({
           ref: body.ref,
-          liked: body.liked,
-          at: new Date(),
+          kind,
+          at: typeof body.at === "string" ? body.at : undefined,
+          opener: typeof body.opener === "string" ? body.opener : undefined,
+          sourceId: typeof body.sourceId === "string" ? body.sourceId : undefined,
+          sourceTitle:
+            typeof body.sourceTitle === "string" ? body.sourceTitle : undefined,
+          depth: asDepth(body.depth),
+          tags: Array.isArray(body.tags)
+            ? body.tags.filter((t): t is string => typeof t === "string")
+            : undefined,
         });
 
-        // An acknowledgement, not a view: nothing on screen lists marks, and the
-        // card that sent this already shows the change optimistically. What the
-        // caller needs to know is that it landed.
-        sendJson(res, 200, { ok: true });
+        if (result.likeTransition !== undefined) {
+          await recordLike({
+            user: requestUser(req.headers),
+            ref: body.ref,
+            liked: result.likeTransition,
+            at: new Date(result.at),
+          });
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          ref: body.ref,
+          kind: result.kind,
+          liked: Boolean(result.marks.liked[body.ref]),
+          disliked: Boolean(result.marks.disliked[body.ref]),
+          marks: result.marks,
+        });
+      },
+    },
+    {
+      method: "POST",
+      paths: ["/api/feedback/sync"],
+      async handle({ req, res }) {
+        let raw: unknown;
+        try {
+          raw = await readBody(req, { maxBytes: 256 * 1024, strictJson: true });
+        } catch (err) {
+          if (err instanceof BodyTooLargeError) {
+            sendPayloadTooLarge(res, req, "Feedback sync batch is too large.");
+            return;
+          }
+          if (err instanceof InvalidJsonError) {
+            sendJson(res, 400, { error: "Expected a JSON request body." });
+            return;
+          }
+          throw err;
+        }
+
+        const body = (
+          raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null
+        ) as Record<string, unknown> | null;
+
+        if (!body || !Array.isArray(body.events)) {
+          sendJson(res, 400, { error: "Expected { events: FeedbackSyncEvent[] }" });
+          return;
+        }
+        if (body.events.length > MAX_SYNC_EVENTS) {
+          sendJson(res, 400, {
+            error: `Feedback sync accepts at most ${MAX_SYNC_EVENTS} events per request.`,
+          });
+          return;
+        }
+
+        const events: FeedbackSyncEvent[] = [];
+        for (const item of body.events) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) {
+            sendJson(res, 400, { error: "Each sync event must be an object." });
+            return;
+          }
+          const rec = item as Record<string, unknown>;
+          if (
+            typeof rec.clientEventId !== "string" ||
+            !rec.clientEventId.trim() ||
+            rec.clientEventId.trim().length > 128
+          ) {
+            sendJson(res, 400, { error: "Each sync event requires a valid clientEventId." });
+            return;
+          }
+          if (!isValidRef(rec.ref)) {
+            sendJson(res, 400, { error: "Invalid topic ref in sync event." });
+            return;
+          }
+          if (rec.kind !== "like" && rec.kind !== "dislike" && rec.kind !== "clear") {
+            sendJson(res, 400, { error: "Invalid feedback kind in sync event." });
+            return;
+          }
+          if (typeof rec.at !== "string" || Number.isNaN(Date.parse(rec.at))) {
+            sendJson(res, 400, { error: "Each sync event requires an ISO timestamp `at`." });
+            return;
+          }
+
+          const depth = asDepth(rec.depth);
+          events.push({
+            clientEventId: rec.clientEventId.trim(),
+            ref: rec.ref,
+            kind: rec.kind,
+            at: new Date(Date.parse(rec.at)).toISOString(),
+            ...(typeof rec.opener === "string" ? { opener: rec.opener } : {}),
+            ...(typeof rec.sourceId === "string" ? { sourceId: rec.sourceId } : {}),
+            ...(typeof rec.sourceTitle === "string" ? { sourceTitle: rec.sourceTitle } : {}),
+            ...(depth ? { depth } : {}),
+            ...(Array.isArray(rec.tags)
+              ? { tags: rec.tags.filter((t): t is string => typeof t === "string") }
+              : {}),
+          });
+        }
+
+        const { applied, likeTransitions, marks } = await applyFeedbackBatch(events);
+
+        const user = requestUser(req.headers);
+        for (let i = 0; i < likeTransitions.length; i += FIRESTORE_CONCURRENCY) {
+          const chunk = likeTransitions.slice(i, i + FIRESTORE_CONCURRENCY);
+          await Promise.all(
+            chunk.map((tr) =>
+              recordLike({
+                user,
+                ref: tr.ref,
+                liked: tr.liked,
+                at: new Date(tr.at),
+              })
+            )
+          );
+        }
+
+        sendJson(res, 200, { ok: true, applied, marks });
       },
     },
   ],

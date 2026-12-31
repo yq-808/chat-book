@@ -2,7 +2,18 @@
 // there are, the IAP session-expiry convention, and the error shape, instead of
 // bare fetches scattered through the page.
 
-import type { ListenStatus, ListenSuggestResponse, PickView, Tone } from "./types";
+import type {
+  CatalogResponse,
+  Depth,
+  FeedbackSyncEvent,
+  ListenStatus,
+  ListenSuggestResponse,
+  MarkActionKind,
+  Marks,
+  PickView,
+  Tone,
+  UserPersonaPromptHint,
+} from "./types";
 
 const IAP_RELOAD_GUARD_KEY = "chatbook:iap-reload-at";
 const IAP_RELOAD_COOLDOWN_MS = 15_000;
@@ -17,9 +28,7 @@ interface ApiFetchOptions extends RequestInit {
  *
  * Always sends `X-Requested-With: XMLHttpRequest` so Google Identity-Aware
  * Proxy answers an expired session with a clean 401 instead of a cross-origin
- * redirect that `fetch` cannot follow on mobile Safari/Chrome. When a 401
- * arrives without a Basic-auth challenge header on foreground user actions,
- * reload once to re-trigger the edge Google sign-in.
+ * redirect that `fetch` cannot follow on mobile Safari/Chrome.
  */
 async function apiFetch(input: string, init: ApiFetchOptions = {}): Promise<Response> {
   const { reloadOn401 = true, ...fetchInit } = init;
@@ -43,12 +52,6 @@ async function apiFetch(input: string, init: ApiFetchOptions = {}): Promise<Resp
   return res;
 }
 
-/**
- * The message a failed request should carry.
- *
- * Every error route answers `{ error: "..." }`, and they are written FOR the
- * reader. Falls back to the status when the body is not JSON.
- */
 async function failure(res: Response): Promise<Error> {
   const fallback = `${res.status} ${res.statusText}`;
   try {
@@ -60,13 +63,11 @@ async function failure(res: Response): Promise<Error> {
 }
 
 export interface PickQuery {
-  /** The one dimension the picker page offers. */
   tone?: Tone;
-  /** Refs already seen this sitting, so "Next" moves on. */
   exclude?: string[];
 }
 
-/** Deal one topic. */
+/** Deal one topic (cold-start fallback). */
 export async function getPick(query: PickQuery = {}): Promise<PickView> {
   const params = new URLSearchParams();
   if (query.tone) params.set("tone", query.tone);
@@ -78,23 +79,49 @@ export async function getPick(query: PickQuery = {}): Promise<PickView> {
   return (await res.json()) as PickView;
 }
 
-/**
- * Like a topic, or unlike it.
- *
- * The only mark there is — "Used it" and the six-week cooldown behind it were
- * removed. Nothing lists marks, so the answer is an acknowledgement and the
- * caller wants only that it landed: the like on the card has already moved.
- */
-export async function setMark(
-  ref: string,
-  change: { liked: boolean }
-): Promise<void> {
+/** Hydrate the full topic catalog and server feedback marks in the background. */
+export async function getCatalog(signal?: AbortSignal): Promise<CatalogResponse> {
+  const res = await apiFetch("/api/catalog", { signal, reloadOn401: false });
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as CatalogResponse;
+}
+
+export type MarkChange =
+  | { liked: boolean }
+  | {
+      kind: MarkActionKind;
+      opener?: string;
+      sourceId?: string;
+      sourceTitle?: string;
+      depth?: Depth;
+      tags?: string[];
+      at?: string;
+    };
+
+/** Record a single feedback mark directly (legacy & rich format). */
+export async function setMark(ref: string, change: MarkChange): Promise<void> {
   const res = await apiFetch("/api/marks", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ ref, ...change }),
   });
   if (!res.ok) throw await failure(res);
+}
+
+/** Idempotently replay queued offline feedback operations in the background. */
+export async function syncFeedback(
+  events: FeedbackSyncEvent[],
+  signal?: AbortSignal
+): Promise<{ ok: boolean; applied: number; marks: Marks }> {
+  const res = await apiFetch("/api/feedback/sync", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ events }),
+    signal,
+    reloadOn401: false,
+  });
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as { ok: boolean; applied: number; marks: Marks };
 }
 
 /** Check whether server-side ambient AI listening is configured and enabled. */
@@ -113,6 +140,9 @@ export interface ListenSuggestPayload {
   tone?: Tone;
   recentOpeners?: string[];
   previousHeard?: string;
+  dislikedOpeners?: string[];
+  cooldownOpeners?: string[];
+  userPersona?: UserPersonaPromptHint;
 }
 
 /** Send a short recorded window of the room and get next-topic suggestions. */

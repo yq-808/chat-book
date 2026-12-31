@@ -3,6 +3,9 @@ import { createRoot } from "react-dom/client";
 import Pick from "./pages/Pick";
 
 // Deliberately no <StrictMode>: it double-invokes effects in dev, and the
-// picker deals a card on mount — a doubled mount would burn a topic and show
-// the second one, which is a confusing thing to debug and a wasted draw.
+// picker deals a card on mount.
 createRoot(document.getElementById("app")!).render(<Pick />);
+
+if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+  void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+}

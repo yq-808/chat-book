@@ -133,7 +133,7 @@ gcloud "${gcloud_args[@]}" run deploy "$SERVICE" \
   --service-account="$RUNTIME_SA" \
   --no-allow-unauthenticated \
   --iap \
-  --max-instances=2 \
+  --max-instances=1 \
   --cpu=1 \
   --memory=1Gi \
   --update-env-vars="$env_vars" \

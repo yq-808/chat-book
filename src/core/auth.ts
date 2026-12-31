@@ -10,9 +10,9 @@
  *   - **Open** (neither) — no auth, for local development on a laptop.
  *
  * Worth being clear about why a notebook of chat topics is behind a login at
- * all: it holds a list of the people you know, private notes about them, and —
- * in `avoid` — the subjects that would hurt. That is more revealing than most
- * things people bother to protect.
+ * all: it holds your private conversation packs, personal notes on topics, and
+ * the likes, dislikes, and style profile recorded from real conversations.
+ * That is more revealing than most things people bother to protect.
  *
  * Comparisons run through `timingSafeEqual` over SHA-256 digests, so neither the
  * value nor its length leaks through response timing.

@@ -1,109 +1,108 @@
 /* The picker, which is the whole app: one card in the middle, one dimension
  * under your thumb, and a gesture that moves the card. */
 
-/*
- * THE LINE THAT MAKES THE SWIPE WORK.
- *
- * Without it, iOS treats a vertical drag as a page scroll: it takes the gesture,
- * sends `touchcancel` instead of the moves and the end, and the handler in
- * `Pick.tsx` never sees a thing. Every other part of the gesture can be correct
- * and the page will still feel dead under the thumb — which is exactly how the
- * first version of this shipped.
- *
- * `pan-x` rather than `none` so a horizontal drag still belongs to the browser
- * (the tone strip scrolls sideways if it ever needs to), while everything
- * vertical belongs to the app.
- *
- * The cost is real and worth stating: nothing on this page can be scrolled by
- * touch. That is affordable only because the page is built never to need it —
- * see the fill rule below, and keep any new element here inside the viewport.
- */
 .wrap.pick {
   touch-action: pan-x;
 }
 
-/*
- * The page fills the phone, and that is a correctness rule rather than a taste
- * one.
- *
- * Laid out normally, the tone strip sits wherever the sentence happened to end —
- * so a two-line opener puts it in the middle of the screen and a six-line one
- * puts it in the thumb's arc, and the app's central layout claim holds or fails
- * depending on which card came up. Filling the viewport pins the strip to the
- * bottom for every card, and lets the one card float in the space above it.
- *
- * It is also what keeps the page from scrolling at all, which `touch-action`
- * above makes a requirement rather than a preference.
- *
- * Phone only. On a laptop there is no thumb to be near, and a stretched column
- * would just be a lot of paper.
- */
 @media (max-width: 719px) {
   .wrap.pick {
     display: flex;
     flex-direction: column;
     min-height: 80vh;
-    /* body's padding, subtracted back off. `dvh` so the strip does not hide
-       under Safari's toolbar when it expands. */
     min-height: calc(100dvh - var(--s5) * 2 - env(safe-area-inset-bottom));
+  }
+  .wrap.pick header {
+    margin-bottom: var(--s3);
   }
   .wrap.pick .pick-card {
     flex: 1;
+    min-height: 160px;
     display: flex;
     flex-direction: column;
     justify-content: center;
   }
 }
 
-/* The tone strip, at the foot of the page. `margin-top: auto` is the desktop's
-   version of the fill rule above — it pushes the strip down whatever the card
-   did, without the column needing a height. */
 .strip.tones {
   margin-top: auto;
-  padding-top: var(--s3);
+  margin-bottom: 0;
+  padding-top: var(--s2);
   justify-content: center;
   gap: 10px;
 }
 
-/* The bottom controls (Fun, Real). Set to the 44px tap target so they stay
-   comfortably hittable with one thumb while looking at people. */
 .strip .chip.tone {
   min-height: 44px;
   padding: 0 var(--s4);
   font-size: 14px;
 }
 
-/* One line, centred, with nothing to tap in it. It used to end in a link to the
-   notebook; there is no notebook page to link to now, and a single destination
-   on a single-screen app was the last piece of chrome standing. */
 .pick-count {
-  margin: var(--s3) 0 0;
+  margin: var(--s2) 0 0;
   text-align: center;
   color: var(--ink-faint);
   font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* Understated status line shown only when microphone access is explicitly off. */
+/* Compact single-line inferred style profile note + unobtrusive Reset control. */
+.persona-bar {
+  margin: 3px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--ink-faint);
+  font-size: 11.5px;
+  line-height: 1.3;
+  max-width: 100%;
+}
+.persona-bar .persona-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.persona-bar .persona-reset {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 0;
+  padding: 12px 10px;
+  margin: -12px 0;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: var(--ink-soft);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  flex: none;
+}
+.persona-bar .persona-reset:hover:not(:disabled) {
+  border: none;
+  background: none;
+  color: var(--ink);
+}
+
 .mic-hint {
-  margin: var(--s1) 0 0;
+  margin: 3px 0 0;
   text-align: center;
   color: var(--ink-faint);
-  font-size: 12px;
-  line-height: 1.35;
+  font-size: 11.5px;
+  line-height: 1.3;
 }
 
-/*
- * How to move through the deck.
- *
- * With no buttons on the page this is the only thing that says how the app
- * works, so it is not decoration — but it is rendered only until the first move,
- * because an instruction that stays after it has been understood is chrome.
- *
- * A pointer has no swipe, so the two devices are told different true things
- * rather than one of them being told nothing.
- */
 .swipe-hint {
-  margin-top: var(--s3);
+  margin-top: var(--s2);
   text-align: center;
   font-size: 12px;
   font-style: italic;
@@ -121,28 +120,9 @@
   }
 }
 
-/*
- * The stage, and the card that moves on it.
- *
- * `.pick-card` never moves: it is the fixed slot the card lives in, and it holds
- * its height so that the tone strip under it cannot shift while a card is being
- * dragged. `.deal` is the thing the thumb actually moves — `Pick.tsx` writes its
- * transform directly, frame by frame, because the position of a card under a
- * finger is a continuous value and no CSS class can hold one.
- *
- * `overflow: clip` keeps the leaving card inside the slot rather than sliding
- * over the header and the tone strip on its way out — and, less visibly, keeps a
- * transform from adding to the page's scroll height, which on this page is a
- * correctness claim (see `touch-action` above).
- *
- * A spinner would be wrong here. The gap between a swipe and the new card is
- * ~100ms against a bucket, and a layout that collapses and reopens across it is
- * far more distracting than the wait.
- */
 .pick-card {
   min-height: 200px;
   overflow: clip;
-  /* Enough for the card's own shadow to survive the clip. */
   overflow-clip-margin: var(--s4);
 }
 .pick-card.waiting {

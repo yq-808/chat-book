@@ -1,44 +1,25 @@
 /**
  * Dealing one topic.
  *
- * This is the whole product in one function. Everything else — the packs, the
- * marks — exists so that this can hand you a sentence a whole table would
- * actually answer, in the two seconds before a silence becomes a Silence.
- *
- * ## Why it is weighted rather than random
- *
- * Uniform random over a few hundred topics ignores the one thing you know: a
- * liked topic is one you have already judged good, so it should come up more,
- * not the same amount.
- *
- * The weight is a multiplier rather than a sort, because a sort is a queue: it
- * would hand out the same highest-scoring topic every time until you liked
- * something else.
- *
- * There was a second effect here — anything marked used slept for six weeks, so
- * a question would not reach the same people twice. It went with the "Used it"
- * mark. A repeat is now possible; what stops one WITHIN a sitting is `exclude`,
- * which is a different and much shorter memory.
+ * Weighted draw over every enabled module's topic pool, respecting:
+ * - Strong dislike exclusion by ref, normalized signature, and CJK/English
+ *   near-duplicate similarity (falls back only if 100% of eligible cards are disliked)
+ * - Recent-like resurfacing cooldown (`LIKE_COOLDOWN_MS`, falls back if pool would be empty)
+ * - 3x weight boost for aged likes outside cooldown
  */
 
+import type { Marks } from "../../core/marks.js";
 import type { ModuleDef, TopicScope } from "../../core/modules.js";
+import {
+  DISLIKE_SIMILARITY_THRESHOLD,
+  normalizeOpenerSignature,
+  tokenSimilarity,
+} from "../../core/similarity.js";
 import type { Depth, TopicCard } from "../../types.js";
 import type { PickView } from "./types.js";
 
-/**
- * The one dimension the picker offers.
- *
- * Not a rename of `depth` — a COARSENING of it, and the coarsening is the point.
- * Three buttons is three decisions, and the screen is held one-handed in the two
- * seconds before a pause becomes a silence; the only question the holder can
- * actually answer that fast is "do I want this light or do I want this real".
- * `depth` stays as it is in the content and on the CLI, because a writer sitting
- * at a laptop CAN tell medium from deep and the extra grade costs them nothing.
- */
 export type Tone = "fun" | "real";
 
-/** Which depths each tone draws. Every depth belongs to exactly one tone, so the
- *  two together are the whole shelf and no topic is unreachable. */
 export const TONES: Record<Tone, Depth[]> = {
   fun: ["light"],
   real: ["medium", "deep"],
@@ -47,8 +28,11 @@ export const TONES: Record<Tone, Depth[]> = {
 export const asTone = (value: string | null | undefined): Tone | undefined =>
   value === "fun" || value === "real" ? value : undefined;
 
-/** How much more often a liked topic comes up. */
-const LIKED_WEIGHT = 3;
+/** How much more often an aged liked topic comes up. */
+export const LIKED_WEIGHT = 3;
+
+/** Cooldown window during which a freshly liked topic pauses before resurfacing. */
+export const LIKE_COOLDOWN_MS = 20 * 60_000;
 
 export interface DrawOptions {
   /** Refs already shown in this sitting, so "Next" moves on rather than
@@ -61,16 +45,88 @@ export interface DrawOptions {
   tone?: Tone;
   /** Pin the randomness, for tests and for a shareable link. */
   seed?: number;
+  /** Reference epoch ms for like cooldown checks; defaults to `Date.now()`. */
+  now?: number;
+  /** Optional feedback marks for signature & similarity dislike suppression. */
+  marks?: Marks;
 }
 
-/**
- * Asks every enabled module what it has, then deals one.
- *
- * The pool is gathered rather than read: a module that is switched off simply
- * does not answer, and there is no branch anywhere that knows a particular one
- * exists. Today only the notebook contributes, and this is still the shape,
- * because the alternative is `draw` importing the module it draws from.
- */
+interface DislikedContext {
+  refs: Set<string>;
+  signatures: Set<string>;
+  openers: string[];
+}
+
+function buildDislikedContext(all: TopicCard[], marks?: Marks): DislikedContext {
+  const refs = new Set<string>();
+  const signatures = new Set<string>();
+  const openers: string[] = [];
+  const byRef = new Map(all.map((c) => [c.ref, c]));
+
+  const recordOpener = (opener?: string, signature?: string) => {
+    if (signature && signature.trim() && !signature.startsWith("pack:") && !signature.startsWith("ai:")) {
+      signatures.add(signature.trim());
+    }
+    if (!opener || !opener.trim()) return;
+    openers.push(opener);
+    const norm = normalizeOpenerSignature(opener);
+    if (norm) signatures.add(norm);
+  };
+
+  for (const card of all) {
+    if (card.disliked || Boolean(marks?.disliked[card.ref])) {
+      refs.add(card.ref);
+      recordOpener(card.topic.opener);
+    }
+  }
+
+  if (marks) {
+    for (const ref of Object.keys(marks.disliked)) {
+      refs.add(ref);
+      const card = byRef.get(ref);
+      if (card) recordOpener(card.topic.opener);
+    }
+    for (const entry of marks.feedback) {
+      if (entry.kind !== "dislike") continue;
+      if (entry.ref in marks.liked) continue;
+      refs.add(entry.ref);
+      const opener = entry.opener ?? byRef.get(entry.ref)?.topic.opener;
+      recordOpener(opener, entry.signature);
+    }
+  }
+
+  return { refs, signatures, openers };
+}
+
+function isServerCardDislikedOrSimilar(
+  card: TopicCard,
+  ctx: DislikedContext
+): boolean {
+  if (card.disliked || ctx.refs.has(card.ref)) return true;
+  if (ctx.signatures.size === 0 && ctx.openers.length === 0) return false;
+
+  const cardSig = normalizeOpenerSignature(card.topic.opener);
+  if (cardSig && ctx.signatures.has(cardSig)) return true;
+
+  for (const dislikedOpener of ctx.openers) {
+    if (
+      tokenSimilarity(card.topic.opener, dislikedOpener) >=
+      DISLIKE_SIMILARITY_THRESHOLD
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isCardInLikeCooldown(card: TopicCard, nowMs: number): boolean {
+  if (!card.liked || !card.likedAt) return false;
+  const likedMs = Date.parse(card.likedAt);
+  if (Number.isNaN(likedMs)) return false;
+  const elapsed = nowMs - likedMs;
+  return elapsed >= 0 && elapsed < LIKE_COOLDOWN_MS;
+}
+
 export async function draw(
   modules: ModuleDef[],
   scope: TopicScope,
@@ -81,62 +137,73 @@ export async function draw(
   );
   const all = pools.flatMap((pool) => pool.cards);
 
-  // Null means "every depth". One set built once, so the two passes below cannot
-  // drift into filtering differently — which would show a pool count taken from
-  // one rule and a card drawn under the other.
   const depths = allowedDepths(options);
-  const eligible = depths ? all.filter((card) => depths.has(card.topic.depth)) : all;
+  const depthEligible = depths
+    ? all.filter((card) => depths.has(card.topic.depth))
+    : all;
 
+  const scopeOut = {
+    pack: scope.pack,
+    depth: options.depth,
+    tone: options.tone,
+  };
+
+  if (depthEligible.length === 0) {
+    return { card: null, pool: 0, wrapped: false, scope: scopeOut };
+  }
+
+  // Strongly exclude disliked & near-duplicate cards; fall back only if 100% of eligible pool is disliked.
+  const dislikedCtx = buildDislikedContext(all, options.marks);
+  const nonDisliked = depthEligible.filter(
+    (card) => !isServerCardDislikedOrSimilar(card, dislikedCtx)
+  );
+  const eligible = nonDisliked.length > 0 ? nonDisliked : depthEligible;
+
+  const nowMs = options.now ?? Date.now();
   const excluded = new Set(options.exclude ?? []);
-  let candidates = eligible.filter((card) => !excluded.has(card.ref));
+  const unseen = eligible.filter((card) => !excluded.has(card.ref));
+  const unseenReady = unseen.filter((card) => !isCardInLikeCooldown(card, nowMs));
 
-  // Everything has been seen this sitting. Rather than deal a blank, forget the
-  // sitting and start the deck again — the alternative is the app going quiet at
-  // the exact moment its whole purpose is not to.
-  const wrapped = candidates.length === 0 && excluded.size > 0 && eligible.length > 0;
-  if (wrapped) candidates = eligible;
+  let candidates: TopicCard[];
+  let wrapped = false;
 
-  const weights = candidates.map(weightOf);
+  if (unseenReady.length > 0) {
+    candidates = unseenReady;
+  } else if (unseen.length > 0) {
+    // Only cooldown cards remain unseen — fall back rather than dealing empty.
+    candidates = unseen;
+  } else {
+    wrapped = excluded.size > 0 && eligible.length > 0;
+    const ready = eligible.filter((card) => !isCardInLikeCooldown(card, nowMs));
+    candidates = ready.length > 0 ? ready : eligible;
+  }
 
+  const weights = candidates.map((card) => weightOf(card, nowMs));
   const random = options.seed === undefined ? Math.random : mulberry32(options.seed);
   const card = candidates.length > 0 ? pickWeighted(candidates, weights, random) : null;
 
   return {
     card,
-    pool: candidates.length,
+    pool: eligible.length,
     wrapped,
-    scope: { pack: scope.pack, depth: options.depth, tone: options.tone },
+    scope: scopeOut,
   };
 }
 
-/** The depths a draw may deal, or null for all of them. An exact `depth` wins
- *  over a `tone`: it is the narrower answer, and only one caller sends it. */
 function allowedDepths(options: DrawOptions): Set<Depth> | null {
   if (options.depth) return new Set([options.depth]);
   if (options.tone) return new Set(TONES[options.tone]);
   return null;
 }
 
-/**
- * One card's relative likelihood.
- *
- * One effect left, so this is `card.liked ? 3 : 1` — kept as a named function
- * because it is where a second one would go, and because `pick.test.ts` pins the
- * ratio against the actual draw rather than against the arithmetic.
- *
- * It took a `now` until the cooldown was removed. That went with it, and so did
- * `DrawOptions.now`: a clock nothing reads is a parameter every future reader has
- * to check the emptiness of.
- */
-export function weightOf(card: TopicCard): number {
-  return card.liked ? LIKED_WEIGHT : 1;
+export function weightOf(card: TopicCard, nowMs?: number): number {
+  if (!card.liked) return 1;
+  if (nowMs !== undefined && isCardInLikeCooldown(card, nowMs)) return 1;
+  return LIKED_WEIGHT;
 }
 
-/** Picks one index in proportion to its weight. */
 function pickWeighted<T>(items: T[], weights: number[], random: () => number): T {
   const total = weights.reduce((sum, w) => sum + w, 0);
-  // Every weight is at least 1, so this only fires if the list is empty — which
-  // the caller has already ruled out.
   if (total <= 0) return items[Math.floor(random() * items.length)];
 
   let roll = random() * total;
@@ -144,17 +211,9 @@ function pickWeighted<T>(items: T[], weights: number[], random: () => number): T
     roll -= weights[i];
     if (roll <= 0) return items[i];
   }
-  // Floating-point drift on the last step; the final item is the right answer.
   return items[items.length - 1];
 }
 
-/**
- * mulberry32 — a small, fast, well-distributed 32-bit PRNG.
- *
- * Here so `?seed=` gives a repeatable draw: a test can assert which card comes
- * up without stubbing `Math.random` globally, and a link can be shared that
- * deals the same topic to both people looking at it.
- */
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {

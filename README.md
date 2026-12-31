@@ -8,7 +8,7 @@ the first answer runs dry. Swipe up for the next one, down for the one before �
 the card follows your thumb and goes when you let it go.
 
 ```
-🛟 RESCUE                                     👍
+🛟 RESCUE                                  👍  👎
 
 Anything from this week that's still
 on your mind?
@@ -31,7 +31,10 @@ When `GEMINI_API_KEY` is configured, Chat Book listens continuously in the
 background with no Listen or Record button. Silent windows are skipped locally,
 quiet rooms leave the screen alone, and fresh ready-to-read-aloud next topics
 blend seamlessly into the same swipeable deck while preserving your history —
-matching whatever language the table is speaking.
+matching whatever language the table is speaking. Live conversation audio is
+treated as a conversational clue rather than a rigid fence, balancing 1–2
+context-grounded bridges with 1–2 divergent, serendipitous pivots guided by
+your style preferences.
 
 On a laptop the arrow keys do what the swipe does.
 
@@ -59,14 +62,22 @@ way?*) rather than pressing whoever spoke or naming who is up next.
 Memory lane, Hypotheticals, Deep cuts, Opinions, Work. Eight of them, seventy-odd
 topics, seeded by `pnpm seed`.
 
-**The like** is the one mark on the card. Liked topics come up three times as
-often. It has no page to visit — a like's whole job is to change what the next
-swipe deals, and a record of what you liked, which goes to Firestore.
+**👍 / 👎 feedback & style persona** live on every card (notebook and AI alike).
+Tapping `👎` moves smoothly past a topic and suppresses both that card and
+closely phrased variants from resurfacing. Tapping `👍` pauses the card briefly
+on a resurfacing cooldown so it does not repeat right away, then brings it back
+more often later. Once you have tapped two or more marks, Chat Book infers an
+understated single-line style profile (`Style: …` with a one-tap `Reset`) that
+guides both offline draws (while preserving a serendipitous exploration floor so
+fresh themes always stay discoverable) and online AI suggestions.
 
-There was a second mark, "Used it", which rested a topic for six weeks so the
-same question would not reach the same people twice. It and its cooldown were
-removed; a repeat is now possible, and what stops one within a single sitting is
-the picker's short memory of what it has already dealt.
+**Offline-first Data Layer & app-shell cache.** After your first visit, a
+Service Worker (`/sw.js`) caches the app shell and `client/src/data/` persists
+the hydrated catalog, recent AI cards, style persona, and queued feedback in
+`localStorage`. Reloading in a basement pub or on a plane opens immediately with
+a quiet `· Offline` suffix on the pool line — swiping, switching `Fun`/`Real`,
+and tapping `👍`/`👎` all run locally and sync idempotently via
+`POST /api/feedback/sync` once connectivity returns.
 
 ## Running it
 
@@ -122,7 +133,7 @@ Notes on the shape:
   needs translating into words while five people are looking at you, it has
   failed.
 - **`id` comes from the filename**, not the body — the file's location is what
-  every like is keyed on.
+  every mark is keyed on.
 - **`depth`** is `light` / `medium` / `deep`. Unstated means `medium`. The phone
   offers two buttons over the three: Fun draws `light`, Real draws `medium` and
   `deep`, so nothing falls between them. `--depth` still takes the exact grade.
@@ -217,7 +228,7 @@ Three drivers behind one `ObjectStore` interface, chosen by environment:
 | `S3_BUCKET` | S3 or anything S3-compatible, on a key pair |
 
 Both buckets set is an error rather than a preference: one of them holds the
-likes you have been tapping and the other does not, so choosing silently would
+marks you have been tapping and the other does not, so choosing silently would
 decide which of your two notebooks is the real one.
 
 Neither driver uses an SDK. GCS is a handful of authenticated calls against the
@@ -237,18 +248,19 @@ deployed copy needs no key at all — its service account is granted
 
 ### Like history
 
-Every tap on the like appends one document to **Firestore**: who tapped it (the
-IAP-signed-in Google account), the topic reference with its pack and topic split
-out, whether it was a like or an un-like, and when. Nothing in the app reads it
-back — the picker still weights on `marks/index.json` in the bucket. It is a
-record to do something with later.
+Every like or un-like transition on a notebook `pack:*` topic appends one
+document to **Firestore** (including when a dislike clears a previous like): who
+tapped it (the IAP-signed-in Google account), the topic reference with its pack
+and topic split out, whether it is now liked or un-liked, and when. Nothing in
+the app reads it back — the picker still weights on `marks/index.json` in the
+bucket. It is a record to do something with later.
 
 Off unless `FIRESTORE_PROJECT` is set, which means off on a laptop and off in
 the test suite. No SDK here either: it is one authenticated POST against the
 REST API, sharing the metadata-server token with the storage driver
 (`src/core/gcp-token.ts`).
 
-A failed write is logged and swallowed. The like is the product; losing a row of
+A failed write is logged and swallowed. The mark is the product; losing a row of
 history is not worth an error in the holder's face mid-conversation.
 
 The user is read from IAP's `x-goog-authenticated-user-email`, and **only** when
@@ -277,7 +289,7 @@ gcloud projects add-iam-policy-binding "$PROJECT" \
 
 Set `IAP_ENABLED=true` (behind Identity-Aware Proxy) or `APP_PASSWORD`. On Cloud
 Run the server **refuses to start** with neither. It is your notebook and the
-likes in it are a record of what you have actually said to people; that is not
+marks in it are a record of what you have actually said to people; that is not
 something to leave open to the internet because a flag was easy to forget.
 
 ## How it's put together
@@ -290,7 +302,10 @@ src/
   modules/       pick · notebook · marks · listen
   server/        node:http host — authenticate, find the route, call it
   cli/           argv -> the same module commands
-client/          one page: index.html + main.index.tsx, Vite -> web/dist
+client/
+  public/sw.js   app-shell Service Worker (network-first HTML, cache-first assets, /api pass-through)
+  src/data/      pure React-free Data & Offline Sync Layer (store, storage, scheduler, persona)
+  src/pages/     Presentation Layer (Pick.tsx + TopicCard.tsx — zero direct fetch/api calls)
 ```
 
 A **module** declares its pages, JSON routes, CLI commands, and what it
@@ -298,17 +313,11 @@ contributes to the picker's pool. Nothing else in the repo knows it exists — t
 server and the CLI both build their tables by walking the enabled ones, so adding
 a feature is one directory and removing one is `MODULES_DISABLED=`.
 
-There are four, and only one of them has a page: `pick` is the app, `notebook`
-is the content it draws from, `marks` is what a tap on the card writes, and
-`listen` turns rolling ambient room audio into fresh next-topic cards when
-`GEMINI_API_KEY` is set. The picker never reads a pack itself — it asks every
-enabled module what it has and deals from what comes back, which is why
-switching one off is safe rather than a special case.
-
-The app used to be larger: a shelf you could browse, a page per person with the
-topics you had ready for them, a list of everything you had liked. All of it
-is gone, and the deletion is the feature — every one of those was a destination
-on a screen whose whole job is to hand you one sentence before a silence sets in.
+There are four, and only one of them has a page: `pick` serves `/` plus
+`/api/pick` and `/api/catalog`, `notebook` is the content it draws from, `marks`
+records feedback via `/api/marks` and `/api/feedback/sync`, and `listen` turns
+rolling ambient room audio into fresh next-topic cards when `GEMINI_API_KEY` is
+set.
 
 **Runtime dependencies: one.** `minimist`, for the CLI. React is compiled into
 `web/dist` at build time and never ships; S3 is `fetch` plus `node:crypto`.
@@ -316,24 +325,16 @@ on a screen whose whole job is to hand you one sentence before a silence sets in
 ## Tests
 
 ```bash
-pnpm test        # node:test — the signer, the draw, validation, the CLI
-pnpm test:e2e    # Playwright, against the real server over a fixture store
+pnpm test        # node:test — signer, draw, marks/sync, data layer, ambient, listen, CLI
+pnpm test:e2e    # Playwright, against the real server over a fixture store (incl. offline reload)
 pnpm typecheck   # server, including the tests
 pnpm check       # client
 ```
 
 The e2e suite's **default project is a phone**, not a desktop — this app is used
 one-handed at arm's length, so that is the case that has to work and the laptop
-is the afterthought. `phone.spec.ts` asserts what nothing else catches: that the
-page cannot be dragged sideways off its own edge, that it fits the screen without
-scrolling — it gives every vertical drag to the swipe, so anything you would have
-to scroll to is unreachable — that what you tap stays in the thumb's arc, and
-that there is still nowhere to navigate to.
-
-`swipe.spec.ts` drives the gesture with synthesized touch events, which pins the
-part that edits break — the card following your thumb, the threshold when it
-lifts, the resistance at the front of the deck. What it cannot prove is that a
-phone lets the app have the gesture at all: synthesized events skip the
-browser's own arbitration, and that is precisely where the real failure lives.
-Remove `touch-action: pan-x` and every assertion still passes while the app is
-dead in the hand. That half is checked by holding it.
+is the afterthought. `phone.spec.ts` asserts that the page fits the screen
+without scrolling in either direction, that what you tap stays in the thumb's
+arc, and that there is still nowhere to navigate to. `offline.spec.ts` verifies
+real offline reloads via `/sw.js`, offline `👍`/`👎` scheduling and style
+persona persistence, zero phone viewport overflow, and automatic reconnect sync.
