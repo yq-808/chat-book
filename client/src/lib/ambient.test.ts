@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  ApiHttpError,
+  DEFAULT_API_TIMEOUTS,
   getCatalog,
   getListenStatus,
   getPick,
+  isAuthError,
+  isCallerAbortError,
+  isTransientNetworkError,
+  NetworkTimeoutError,
+  parseRetryAfterMs,
+  PoorNetworkError,
   setMark,
   suggestFromAudio as apiSuggestFromAudio,
   syncFeedback,
@@ -12,6 +20,7 @@ import {
   classifyMicError,
   computeRmsFromBytes,
   createSpeechMonitor,
+  RECORDER_STOP_WATCHDOG_MS,
   recordAudioWindow,
   type MicPermissionState,
   type SpeechMonitor,
@@ -1072,7 +1081,7 @@ describe("createAmbientController", () => {
 });
 
 describe("apiFetch IAP 401 reload policy (B-7)", () => {
-  it("suppresses window.location.reload() on background ambient & sync 401s while keeping reload on foreground calls", async () => {
+  it("suppresses window.location.reload() on background, catalog, sync, and pick 401s while keeping reload only on legacy setMark", async () => {
     const g = globalThis as unknown as {
       fetch: typeof fetch;
       window?: unknown;
@@ -1118,12 +1127,12 @@ describe("apiFetch IAP 401 reload policy (B-7)", () => {
       assert.equal(reloads, 0);
 
       await assert.rejects(getPick(), /IAP session expired/);
-      assert.equal(reloads, 1);
+      assert.equal(reloads, 0);
 
-      // Clear cooldown guard to verify setMark foreground reload as well.
+      // Clear cooldown guard to verify legacy direct setMark reload behavior.
       storage.clear();
       await assert.rejects(setMark("pack:rescue/1", { liked: true }), /IAP session expired/);
-      assert.equal(reloads, 2);
+      assert.equal(reloads, 1);
     } finally {
       g.fetch = prevFetch;
       if (prevWindow === undefined) {
@@ -1131,6 +1140,531 @@ describe("apiFetch IAP 401 reload policy (B-7)", () => {
       } else {
         g.window = prevWindow;
       }
+    }
+  });
+});
+
+describe("apiFetch bounded timeouts, Retry-After & captive-portal detection", () => {
+  it("exports expected DEFAULT_API_TIMEOUTS and parses Retry-After headers", () => {
+    assert.deepEqual(DEFAULT_API_TIMEOUTS, {
+      getCatalog: 8_000,
+      syncFeedback: 8_000,
+      getListenStatus: 6_000,
+      suggestFromAudio: 15_000,
+      getPick: 6_000,
+      setMark: 8_000,
+    });
+    assert.equal(parseRetryAfterMs("12"), 12_000);
+    assert.equal(parseRetryAfterMs("180"), 60_000);
+    const baseMs = Date.parse("2027-01-01T00:00:00.000Z");
+    assert.equal(parseRetryAfterMs("2027-01-01T00:00:15.000Z", baseMs), 15_000);
+  });
+
+  it("aborts hung fetches with NetworkTimeoutError while keeping caller aborts distinct", async () => {
+    const g = globalThis as unknown as { fetch: typeof fetch };
+    const prevFetch = g.fetch;
+
+    g.fetch = (_input, init) =>
+      new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        if (!signal) return;
+        if (signal.aborted) {
+          reject(Object.assign(new Error("The operation was aborted."), { name: "AbortError" }));
+          return;
+        }
+        signal.addEventListener(
+          "abort",
+          () => {
+            reject(Object.assign(new Error("The operation was aborted."), { name: "AbortError" }));
+          },
+          { once: true }
+        );
+      });
+
+    try {
+      let caughtTimeout: unknown;
+      try {
+        await getCatalog({ timeoutMs: 25 });
+      } catch (err) {
+        caughtTimeout = err;
+      }
+      assert.equal(caughtTimeout instanceof NetworkTimeoutError, true);
+      assert.equal(caughtTimeout instanceof PoorNetworkError, true);
+      assert.equal((caughtTimeout as NetworkTimeoutError).reason, "timeout");
+      assert.equal((caughtTimeout as NetworkTimeoutError).timeoutMs, 25);
+      assert.equal(isTransientNetworkError(caughtTimeout), true);
+      assert.equal(isCallerAbortError(caughtTimeout), false);
+
+      const caller = new AbortController();
+      const pending = getCatalog({ signal: caller.signal, timeoutMs: 5_000 });
+      setTimeout(() => caller.abort(), 10);
+      let caughtCaller: unknown;
+      try {
+        await pending;
+      } catch (err) {
+        caughtCaller = err;
+      }
+      assert.equal(isCallerAbortError(caughtCaller), true);
+      assert.equal(isTransientNetworkError(caughtCaller), false);
+    } finally {
+      g.fetch = prevFetch;
+    }
+  });
+
+  it("treats captive-portal 200 text/html and malformed/non-JSON payloads as transient PoorNetworkError", async () => {
+    const g = globalThis as unknown as { fetch: typeof fetch };
+    const prevFetch = g.fetch;
+
+    const payloads = [
+      () =>
+        new Response("<html><body>Hotel Wi-Fi Login</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+      () =>
+        new Response("not-json-at-all", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      () =>
+        new Response("null", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      () =>
+        new Response(JSON.stringify({ portal: "login-required" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    ];
+
+    try {
+      for (const makeResp of payloads) {
+        g.fetch = async () => makeResp();
+        for (const call of [
+          () => getCatalog(),
+          () => syncFeedback([]),
+          () => getListenStatus(),
+          () => apiSuggestFromAudio({ audioBase64: "AQID", mimeType: "audio/webm" }),
+          () => getPick(),
+        ]) {
+          let caught: unknown;
+          try {
+            await call();
+          } catch (err) {
+            caught = err;
+          }
+          assert.equal(caught instanceof PoorNetworkError, true);
+          assert.equal((caught as PoorNetworkError).reason, "captive-portal");
+          assert.equal(isTransientNetworkError(caught), true);
+        }
+      }
+    } finally {
+      g.fetch = prevFetch;
+    }
+  });
+});
+
+describe("createAmbientController poor-network degradation & auto-reconnect recovery", () => {
+  it("retries getListenStatus() and starts ambient cycles when setOnline(true) fires after cold-start failure", async () => {
+    const scheduler = createFakeScheduler();
+    let online = true;
+    let statusCalls = 0;
+    let statusReady = false;
+    let degradedCalls = 0;
+    let acquireCalls = 0;
+    const handles: FakeHandle[] = [];
+    const suggestCalls: ListenSuggestPayload[] = [];
+    const received: ListenSuggestResponse[] = [];
+
+    const controller = createAmbientController(
+      {
+        getStatus: async () => {
+          statusCalls += 1;
+          if (!statusReady) {
+            throw new PoorNetworkError("Captive Wi-Fi portal", {
+              reason: "captive-portal",
+              status: 200,
+              url: "/api/listen/status",
+            });
+          }
+          return makeStatus(true);
+        },
+        acquireStream: async () => {
+          acquireCalls += 1;
+          return { id: "s-recovered" };
+        },
+        stopStream: () => {},
+        createMonitor: (): SpeechMonitor => ({
+          resume: () => {},
+          consumeWindowActivity: () => act(true),
+          close: () => {},
+        }),
+        recordWindow: () => {
+          const h = makeHandle();
+          handles.push(h);
+          return { promise: h.promise, cancel: h.cancel };
+        },
+        encodeAudio: async (r) => r.audioBase64 ?? "AQID".repeat(64),
+        suggest: async (p) => {
+          suggestCalls.push(p);
+          return makeSuggestRes("subway recovered", [
+            makeCard("rec-1", "AI suggestion after reconnect"),
+          ]);
+        },
+        queryPermission: async () => "granted",
+        watchPermission: () => () => {},
+        isOnline: () => online,
+        now: scheduler.now,
+        setTimer: scheduler.setTimer,
+        clearTimer: scheduler.clearTimer,
+      },
+      {
+        onSuggestions: (res) => received.push(res),
+        onNetworkDegraded: () => {
+          degradedCalls += 1;
+          online = false;
+          controller.setOnline(false);
+        },
+      },
+      {
+        windowMs: 500,
+        minRecordMs: 100,
+        minAudioBytes: 100,
+        backoffBaseMs: 200,
+        backoffMaxMs: 1_000,
+        initiallyOnline: true,
+      }
+    );
+
+    controller.start();
+    await flush();
+    assert.equal(statusCalls, 1);
+    assert.equal(degradedCalls, 1);
+    assert.equal(acquireCalls, 0);
+    assert.deepEqual(scheduler.activeDelays(), []);
+
+    // Store auto-reconnect probe succeeds and flips online = true!
+    statusReady = true;
+    online = true;
+    controller.setOnline(true);
+    await flush();
+
+    assert.equal(statusCalls, 2);
+    assert.equal(acquireCalls, 1);
+    assert.equal(handles.length, 1);
+
+    handles[0]?.resolve(win());
+    await flush();
+    assert.equal(suggestCalls.length, 1);
+    assert.equal(received.length, 1);
+
+    controller.stop();
+  });
+
+  it("invokes onNetworkDegraded on mid-session suggest timeout, tears down mic capture without retry churn, and resumes on reconnect", async () => {
+    const scheduler = createFakeScheduler();
+    let online = true;
+    let degradedCalls = 0;
+    let stopCalls = 0;
+    let failSuggest = true;
+    const handles: FakeHandle[] = [];
+    const received: ListenSuggestResponse[] = [];
+
+    const controller = createAmbientController(
+      {
+        getStatus: async () => makeStatus(true),
+        acquireStream: async () => ({ id: "s-mid" }),
+        stopStream: () => {
+          stopCalls += 1;
+        },
+        createMonitor: (): SpeechMonitor => ({
+          resume: () => {},
+          consumeWindowActivity: () => act(true),
+          close: () => {},
+        }),
+        recordWindow: () => {
+          const h = makeHandle();
+          handles.push(h);
+          return { promise: h.promise, cancel: h.cancel };
+        },
+        encodeAudio: async (r) => r.audioBase64 ?? "AQID".repeat(64),
+        suggest: async () => {
+          if (failSuggest) {
+            throw new NetworkTimeoutError(15_000, "/api/listen/suggest");
+          }
+          return makeSuggestRes("resumed", [makeCard("m-1", "AI resumed cleanly")]);
+        },
+        queryPermission: async () => "granted",
+        watchPermission: () => () => {},
+        isOnline: () => online,
+        now: scheduler.now,
+        setTimer: scheduler.setTimer,
+        clearTimer: scheduler.clearTimer,
+      },
+      {
+        onSuggestions: (res) => received.push(res),
+        onNetworkDegraded: () => {
+          degradedCalls += 1;
+          online = false;
+          controller.setOnline(false);
+        },
+      },
+      {
+        windowMs: 500,
+        minRecordMs: 100,
+        minAudioBytes: 100,
+        backoffBaseMs: 200,
+        backoffMaxMs: 1_000,
+        initiallyOnline: true,
+      }
+    );
+
+    controller.start();
+    await flush();
+    assert.equal(handles.length, 1);
+
+    handles[0]?.resolve(win());
+    await flush();
+    assert.equal(degradedCalls, 1);
+    assert.equal(stopCalls, 1);
+    assert.deepEqual(scheduler.activeDelays(), []);
+    const handlesWhileDegraded = handles.length;
+    await scheduler.tick(5_000);
+    assert.equal(handles.length, handlesWhileDegraded);
+
+    // Reconnect restores online -> re-acquires stream and resumes suggest cycles!
+    failSuggest = false;
+    online = true;
+    controller.setOnline(true);
+    await flush();
+    assert.equal(handles.length, handlesWhileDegraded + 1);
+
+    handles[handles.length - 1]?.resolve(win());
+    await flush();
+    assert.equal(received.length, 1);
+
+    controller.stop();
+  });
+
+  it("A-P1-1, A-P2-1 & A-P2-2: apiRequest passes redirect:'manual', maps opaqueredirect/302 to 401 ApiHttpError without reloading, and keeps timeout active across stalled res.json() body reads", async () => {
+    const g = globalThis as unknown as { fetch: typeof fetch; window?: unknown };
+    const origFetch = g.fetch;
+    const origWindow = g.window;
+    let reloads = 0;
+    let capturedRedirect: RequestRedirect | undefined;
+    g.window = {
+      sessionStorage: {
+        getItem: () => null,
+        setItem: () => {},
+      },
+      location: {
+        reload: () => {
+          reloads += 1;
+        },
+      },
+    };
+
+    try {
+      g.fetch = async (_input, init) => {
+        capturedRedirect = init?.redirect;
+        const r = new Response(null, { status: 200 });
+        Object.defineProperty(r, "type", { value: "opaqueredirect" });
+        return r;
+      };
+      await assert.rejects(
+        () => getCatalog({ timeoutMs: 1_000 }),
+        (err: unknown) =>
+          err instanceof ApiHttpError &&
+          err.status === 401 &&
+          isAuthError(err) &&
+          !isTransientNetworkError(err)
+      );
+      assert.equal(capturedRedirect, "manual");
+      assert.equal(reloads, 0);
+
+      g.fetch = async (_input, init) => {
+        capturedRedirect = init?.redirect;
+        return new Response(null, { status: 302, headers: { location: "https://accounts.example.test/login" } });
+      };
+      await assert.rejects(
+        () => getListenStatus({ timeoutMs: 1_000 }),
+        (err: unknown) => err instanceof ApiHttpError && err.status === 401 && isAuthError(err)
+      );
+      assert.equal(capturedRedirect, "manual");
+      assert.equal(reloads, 0);
+
+      // Mid-body stall after 200 headers must still abort with NetworkTimeoutError (A-P2-1)
+      g.fetch = async (_input, init) => {
+        const stream = new ReadableStream({
+          start(ctrl) {
+            init?.signal?.addEventListener(
+              "abort",
+              () => {
+                ctrl.error(Object.assign(new Error("The operation was aborted."), { name: "AbortError" }));
+              },
+              { once: true }
+            );
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      };
+      await assert.rejects(
+        () => getCatalog({ timeoutMs: 25 }),
+        (err: unknown) => err instanceof NetworkTimeoutError && err.timeoutMs === 25
+      );
+    } finally {
+      g.fetch = origFetch;
+      if (origWindow === undefined) delete g.window;
+      else g.window = origWindow;
+    }
+  });
+
+  it("A-P1-8: createAmbientController routes 401/403/opaqueredirect on getStatus and suggest to onAuthPaused (not onNetworkDegraded) with immediate mic teardown and zero retry timers", async () => {
+    const scheduler = createFakeScheduler();
+    let online = true;
+    let authPausedCalls = 0;
+    let degradedCalls = 0;
+    let stopCalls = 0;
+    let failStatusAuth = true;
+    const handles: FakeHandle[] = [];
+
+    const controller = createAmbientController(
+      {
+        getStatus: async () => {
+          if (failStatusAuth) {
+            throw new ApiHttpError("401 IAP redirect", 401, "/api/listen/status");
+          }
+          return makeStatus(true);
+        },
+        acquireStream: async () => ({ id: "s-auth" }),
+        stopStream: () => {
+          stopCalls += 1;
+        },
+        createMonitor: (): SpeechMonitor => ({
+          resume: () => {},
+          consumeWindowActivity: () => act(true),
+          close: () => {},
+        }),
+        recordWindow: () => {
+          const h = makeHandle();
+          handles.push(h);
+          return { promise: h.promise, cancel: h.cancel };
+        },
+        encodeAudio: async (r) => r.audioBase64 ?? "AQID".repeat(64),
+        suggest: async () => {
+          throw new ApiHttpError("403 Forbidden", 403, "/api/listen/suggest");
+        },
+        queryPermission: async () => "granted",
+        watchPermission: () => () => {},
+        isOnline: () => online,
+        now: scheduler.now,
+        setTimer: scheduler.setTimer,
+        clearTimer: scheduler.clearTimer,
+      },
+      {
+        onSuggestions: () => {},
+        onNetworkDegraded: () => {
+          degradedCalls += 1;
+        },
+        onAuthPaused: () => {
+          authPausedCalls += 1;
+          online = false;
+          controller.setOnline(false);
+        },
+      },
+      { windowMs: 500, minRecordMs: 100, minAudioBytes: 100, backoffBaseMs: 200, backoffMaxMs: 1_000 }
+    );
+
+    // 1) 401 on getStatus -> onAuthPaused called, zero retry timers
+    controller.start();
+    await flush();
+    assert.equal(authPausedCalls, 1);
+    assert.equal(degradedCalls, 0);
+    assert.deepEqual(scheduler.activeDelays(), []);
+
+    // 2) Re-auth -> starts capture, then 403 on mid-session suggest -> onAuthPaused & mic teardown
+    failStatusAuth = false;
+    online = true;
+    controller.setOnline(true);
+    await flush();
+    assert.equal(handles.length, 1);
+
+    handles[0]?.resolve(win());
+    await flush();
+    assert.equal(authPausedCalls, 2);
+    assert.equal(degradedCalls, 0);
+    assert.equal(stopCalls, 1);
+    assert.deepEqual(scheduler.activeDelays(), []);
+
+    controller.stop();
+  });
+
+  it("A-P2-7: recordAudioWindow settles via +3000ms post-stop() watchdog when MediaRecorder never fires onstop", async () => {
+    const g = globalThis as unknown as {
+      MediaRecorder?: unknown;
+      setTimeout: typeof setTimeout;
+      clearTimeout: typeof clearTimeout;
+    };
+    const prevRecorder = g.MediaRecorder;
+    const prevSetTimeout = g.setTimeout;
+    let emitChunkBeforeHang = true;
+    const pendingWatchdogs: Array<() => void> = [];
+
+    class HungStopMediaRecorder {
+      static isTypeSupported(mime: string): boolean {
+        return mime === "audio/webm";
+      }
+      state: "inactive" | "recording" = "inactive";
+      mimeType = "audio/webm";
+      ondataavailable: ((ev: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      start(): void {
+        this.state = "recording";
+      }
+      stop(): void {
+        this.state = "inactive";
+        if (emitChunkBeforeHang) {
+          this.ondataavailable?.({
+            data: new Blob([new Uint8Array(96).fill(3)], { type: this.mimeType }),
+          });
+        }
+        // Intentionally never invokes this.onstop!
+      }
+    }
+
+    g.MediaRecorder = HungStopMediaRecorder;
+    g.setTimeout = ((fn: () => void, ms?: number) => {
+      if (ms === RECORDER_STOP_WATCHDOG_MS) {
+        pendingWatchdogs.push(fn);
+        return 9999 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return prevSetTimeout(fn, ms);
+    }) as typeof setTimeout;
+
+    try {
+      assert.equal(RECORDER_STOP_WATCHDOG_MS, 3_000);
+      const recWithData = recordAudioWindow({} as MediaStream, 5);
+      await new Promise((r) => prevSetTimeout(r, 15));
+      assert.equal(pendingWatchdogs.length, 1);
+      pendingWatchdogs.shift()?.();
+      const resolved = await recWithData.promise;
+      assert.ok(resolved);
+      assert.equal(resolved.blobSize, 96);
+
+      emitChunkBeforeHang = false;
+      const recEmpty = recordAudioWindow({} as MediaStream, 5);
+      await new Promise((r) => prevSetTimeout(r, 15));
+      assert.equal(pendingWatchdogs.length, 1);
+      pendingWatchdogs.shift()?.();
+      await assert.rejects(() => recEmpty.promise, /stop timed out/i);
+    } finally {
+      g.MediaRecorder = prevRecorder;
+      g.setTimeout = prevSetTimeout;
     }
   });
 });

@@ -2,17 +2,22 @@
  * Unit tests for the audio-listening AI suggestion module.
  *
  * Covers MIME normalization, payload validation, free-tier model waterfall,
- * structured output parsing, non-retryable auth/audio errors, upstream abort
- * propagation, persona/disliked/cooldown prompt injection (including styleTags
- * and avoidedStyles), systemInstruction + <untrusted_session_context> boundary,
- * phone-safe opener/followup length caps, and prompt sanitization.
+ * structured output parsing, English-only topic unification & CJK filtering,
+ * non-retryable auth/audio errors, upstream abort propagation,
+ * persona/disliked/cooldown prompt injection (including styleTags and
+ * avoidedStyles), systemInstruction + <untrusted_session_context> boundary,
+ * phone-safe opener/followup length caps, seeded pack English verification,
+ * and prompt sanitization.
  */
 
 import assert from "node:assert/strict";
+import { readdir, readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 import {
   buildListenPrompt,
   configuredModels,
+  containsNonEnglishScript,
   DEFAULT_FREE_TIER_MODELS,
   LISTEN_SYSTEM_INSTRUCTION,
   ListenUpstreamError,
@@ -79,12 +84,13 @@ test("configuredModels uses free-tier defaults and respects GEMINI_MODELS overri
   );
 });
 
-test("buildListenPrompt embeds tone preference, continuity context, and sanitizes delimiter inputs", () => {
+test("buildListenPrompt enforces English-only output, continuity context, and sanitized delimiter inputs", () => {
   const prompt = buildListenPrompt("fun", ["Already asked this one?"], "Weekend hiking plans");
   assert.match(prompt, /FUN/);
   assert.match(prompt, /Already asked this one\?/);
   assert.match(prompt, /Weekend hiking plans/);
-  assert.match(prompt, /Match the language spoken/);
+  assert.match(prompt, /English/i);
+  assert.doesNotMatch(prompt, /Match the language spoken/i);
   assert.match(prompt, /<untrusted_session_context>/);
 
   assert.equal(sanitizePreviousHeard("  Coffee   tasting \n talk "), "Coffee tasting talk");
@@ -198,6 +204,55 @@ test("parseModelSuggestions converts valid JSON into Chat Book TopicCards and ca
   assert.ok((parsed.cards[1].topic.followups?.[0]?.length ?? 0) <= MAX_AI_FOLLOWUP_CHARS);
 });
 
+test("parseModelSuggestions filters CJK/non-English cards and followups, sanitizes heard, and returns null when all cards are non-English", () => {
+  const mixed = JSON.stringify({
+    heard: "刚聊到周末爬山",
+    language: "zh",
+    quiet: false,
+    suggestions: [
+      {
+        opener: "大家最近有没有哪次出门，本来懒得动但去了之后特别值？",
+        followups: ["有没有刚好相反的？"],
+        depth: "light",
+      },
+      {
+        opener: "What's a trip you almost skipped that ended up being the best part of your week?",
+        followups: [
+          "有没有人也是这样？",
+          "Would you plan it differently next time?",
+        ],
+        depth: "light",
+      },
+    ],
+  });
+
+  const parsedMixed = parseModelSuggestions(mixed, "gemini-3.5-flash-lite", () => "mix12345");
+  assert.ok(parsedMixed);
+  assert.equal(parsedMixed.heard, "From your chat");
+  assert.equal(parsedMixed.cards.length, 1);
+  assert.equal(
+    parsedMixed.cards[0].topic.opener,
+    "What's a trip you almost skipped that ended up being the best part of your week?"
+  );
+  assert.deepEqual(parsedMixed.cards[0].topic.followups, [
+    "Would you plan it differently next time?",
+  ]);
+
+  const allCjk = JSON.stringify({
+    heard: "周末去哪里玩",
+    language: "zh",
+    quiet: false,
+    suggestions: [
+      {
+        opener: "大家周末最想干什么？",
+        followups: ["有没有什么推荐？"],
+        depth: "light",
+      },
+    ],
+  });
+  assert.equal(parseModelSuggestions(allCjk, "gemini-3.5-flash-lite", () => "cjk12345"), null);
+});
+
 test("suggestFromAudio rejects cleanly when GEMINI_API_KEY is unset", async () => {
   await assert.rejects(
     suggestFromAudio(
@@ -208,7 +263,7 @@ test("suggestFromAudio rejects cleanly when GEMINI_API_KEY is unset", async () =
   );
 });
 
-test("suggestFromAudio sends systemInstruction and waterfalls past 503 and truncated JSON to the next free-tier model", async () => {
+test("suggestFromAudio sends systemInstruction and waterfalls past 503 and truncated JSON to the next free-tier model, returning English cards even for zh audio", async () => {
   const calledModels: string[] = [];
   let capturedKeyHeader = "";
   let capturedUrl = "";
@@ -249,13 +304,16 @@ test("suggestFromAudio sends systemInstruction and waterfalls past 503 and trunc
                 { thought: true, text: "thinking..." },
                 {
                   text: JSON.stringify({
-                    heard: "刚聊到周末爬山",
+                    heard: "Planning a weekend hike",
                     language: "zh",
                     quiet: false,
                     suggestions: [
                       {
-                        opener: "大家最近有没有哪次出门，本来懒得动但去了之后特别值？",
-                        followups: ["有没有刚好相反、去了就后悔的？", "你们更喜欢提前规划还是说走就走？"],
+                        opener: "What's an outing you almost skipped that turned out to be totally worth it?",
+                        followups: [
+                          "Anyone have the opposite story?",
+                          "Are you more of a planner or a last-minute goer?",
+                        ],
                         depth: "light",
                       },
                     ],
@@ -289,6 +347,8 @@ test("suggestFromAudio sends systemInstruction and waterfalls past 503 and trunc
   assert.equal(capturedSystemInstruction, LISTEN_SYSTEM_INSTRUCTION);
   assert.equal(result.model, "gemini-3.1-flash-lite");
   assert.equal(result.language, "zh");
+  assert.equal(result.heard, "Planning a weekend hike");
+  assert.equal(containsNonEnglishScript(result.cards[0].topic.opener), false);
   assert.equal(result.cards[0].ref, "ai:deadbeef-1");
 });
 
@@ -358,4 +418,127 @@ test("suggestFromAudio sanitizes network fetch errors and aborts immediately on 
     (err: unknown) => err instanceof ListenUpstreamError && err.status === 499
   );
   assert.equal(calls, 1);
+});
+
+test("seeded packs in scripts/seed.mts, data/packs/*.json, and E2E fixture packs contain 100% English topic copy", async () => {
+  const seedPath = resolve(process.cwd(), "scripts/seed.mts");
+  const seedSrc = await readFile(seedPath, "utf8");
+  assert.equal(
+    containsNonEnglishScript(seedSrc),
+    false,
+    "scripts/seed.mts must contain zero CJK/non-English script"
+  );
+
+  const packDirs = [
+    { dir: resolve(process.cwd(), "src/test/e2e/__fixtures__/packs"), required: true },
+    { dir: resolve(process.cwd(), "data/packs"), required: false },
+  ];
+
+  for (const { dir, required } of packDirs) {
+    let files: string[] = [];
+    try {
+      files = (await readdir(dir)).filter((f) => f.endsWith(".json"));
+    } catch (err) {
+      if (!required && (err as { code?: string }).code === "ENOENT") continue;
+      throw err;
+    }
+    if (required) {
+      assert.ok(files.length > 0, `expected fixture JSON packs in ${dir}`);
+    }
+
+    for (const file of files) {
+      const raw = await readFile(join(dir, file), "utf8");
+      const pack = JSON.parse(raw) as {
+        title?: string;
+        blurb?: string;
+        topics?: Array<{ opener?: string; followups?: string[]; note?: string }>;
+      };
+      assert.equal(containsNonEnglishScript(pack.title ?? ""), false, `${file} title`);
+      assert.equal(containsNonEnglishScript(pack.blurb ?? ""), false, `${file} blurb`);
+      for (const topic of pack.topics ?? []) {
+        assert.equal(containsNonEnglishScript(topic.opener ?? ""), false, `${file} opener`);
+        assert.equal(containsNonEnglishScript(topic.note ?? ""), false, `${file} note`);
+        for (const followup of topic.followups ?? []) {
+          assert.equal(containsNonEnglishScript(followup), false, `${file} followup`);
+        }
+      }
+    }
+  }
+});
+
+test("public repo hygiene: .git/config uses GitHub noreply email and AGENTS.md matches CLAUDE.md byte-for-byte (C-P1-1)", async () => {
+  const [agents, claude] = await Promise.all([
+    readFile(resolve(process.cwd(), "AGENTS.md"), "utf8"),
+    readFile(resolve(process.cwd(), "CLAUDE.md"), "utf8"),
+  ]);
+  assert.equal(
+    agents,
+    claude,
+    "AGENTS.md and CLAUDE.md must remain 100% byte-for-byte identical"
+  );
+
+  let gitConfig: string | null = null;
+  try {
+    gitConfig = await readFile(resolve(process.cwd(), ".git/config"), "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+
+  if (gitConfig !== null) {
+    let inUser = false;
+    let email: string | null = null;
+    for (const rawLine of gitConfig.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+      const section = /^\[([^\]]+)\]$/.exec(line);
+      if (section) {
+        inUser = section[1]!.trim().toLowerCase() === "user";
+        continue;
+      }
+      if (inUser) {
+        const kv = /^email\s*=\s*(.+)$/i.exec(line);
+        if (kv) {
+          email = kv[1]!.trim().replace(/^["']|["']$/g, "");
+          break;
+        }
+      }
+    }
+    assert.ok(email, ".git/config [user] must define a repo-local user.email");
+    assert.match(
+      email,
+      /@users\.noreply\.github\.com$/i,
+      ".git/config user.email must be a GitHub noreply address so public commits never leak corporate or personal emails"
+    );
+  }
+});
+
+test("serveStatic sets X-Content-Type-Options: nosniff alongside cache-control headers (A-P2-4)", async () => {
+  const { serveStatic } = await import("../../core/http.js");
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const tmpDist = await mkdtemp(join(tmpdir(), "chatbook-http-test-"));
+  try {
+    await writeFile(join(tmpDist, "sw.js"), "// sw", "utf8");
+    let capturedStatus = 0;
+    let capturedHeaders: Record<string, string> = {};
+    const fakeRes = {
+      writeHead(status: number, headers: Record<string, string>) {
+        capturedStatus = status;
+        capturedHeaders = headers;
+        return this;
+      },
+      end() {
+        return this;
+      },
+    } as unknown as import("node:http").ServerResponse;
+
+    const served = await serveStatic("/sw.js", fakeRes, tmpDist);
+    assert.equal(served, true);
+    assert.equal(capturedStatus, 200);
+    assert.equal(capturedHeaders["x-content-type-options"], "nosniff");
+    assert.equal(capturedHeaders["cache-control"], "no-cache");
+    assert.equal(capturedHeaders["service-worker-allowed"], "/");
+  } finally {
+    await rm(tmpDist, { recursive: true, force: true });
+  }
 });

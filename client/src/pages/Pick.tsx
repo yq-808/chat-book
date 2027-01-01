@@ -1,25 +1,31 @@
 /**
- * The whole app: one topic, a Tinder left/right swipe, thumb-arc controls, and
- * an ambient ear in the background.
+ * The whole app: a full-screen movable sheet of warm writing paper with pure
+ * Tinder left/right swipe, tactile next-sheet paper reveal underneath during
+ * active drag/fly-out, and silent background updates (offline cache, poor-net
+ * auto-reconnect, feedback sync, persona inference, and continuous ambient
+ * listening).
  *
  * Pure Presentation Layer: consumes ONLY `createChatBookStore` (`DataSnapshot`
  * + store actions) and `createAmbientController` (which pauses silently while
- * offline and forwards persona/feedback context to `/api/listen/suggest`).
+ * offline/degraded and forwards persona/feedback context to `/api/listen/suggest`).
  * Zero direct calls to `getPick`, `setMark`, `getCatalog`, or `fetch`.
  */
 
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent,
   type Touch,
   type TouchEvent,
 } from "react";
-import { PageHeader } from "../lib/PageHeader";
 import TopicCard from "../components/TopicCard";
-import { createChatBookStore } from "../data/store";
+import {
+  createChatBookStore,
+  type CreateChatBookStoreDeps,
+} from "../data/store";
 import type { ChatBookStore, DataSnapshot, FeedbackKind } from "../data/types";
 import {
   createAmbientController,
@@ -29,12 +35,13 @@ import {
   type AmbientConfig,
   type AmbientController,
 } from "../lib/ambient";
-import type { ListenSuggestResponse, Tone } from "../lib/types";
+import type { ListenSuggestResponse } from "../lib/types";
 import "./Pick.css";
 
 declare global {
   interface Window {
     __CHATBOOK_LISTEN_CONFIG__?: Partial<AmbientConfig>;
+    __CHATBOOK_STORE_CONFIG__?: Partial<CreateChatBookStoreDeps>;
   }
 }
 
@@ -43,6 +50,7 @@ const AXIS_PX = 8;
 const SWIPE_COMMIT_PX = 72;
 const FLICK_MIN_PX = 34;
 const FLICK_MIN_VX = 0.42;
+const REVERSE_CANCEL_VX = 0.25;
 const VELOCITY_WINDOW_MS = 100;
 
 const FLY_OUT_X = 460;
@@ -54,13 +62,19 @@ const ENTER_MS = 220;
 const AMBIENT_ENTER_PX = 8;
 const AMBIENT_ENTER_MS = 320;
 
+function computeFlyOutX(): number {
+  if (typeof window === "undefined") return FLY_OUT_X;
+  const rad = (FLY_OUT_DEG * Math.PI) / 180;
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  return Math.max(
+    FLY_OUT_X,
+    Math.ceil(w * (0.5 + 0.5 * Math.cos(rad)) + h * (0.5 * Math.sin(rad)) + 32)
+  );
+}
+
 const reducedMotion = (): boolean =>
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-const TONE_BUTTONS: { id: Tone; label: string }[] = [
-  { id: "fun", label: "Fun" },
-  { id: "real", label: "Real" },
-];
 
 interface DragSample {
   x: number;
@@ -107,13 +121,13 @@ function computeVelocityX(
 export default function Pick() {
   const storeRef = useRef<ChatBookStore | null>(null);
   if (!storeRef.current) {
-    storeRef.current = createChatBookStore();
+    const storeOverrides =
+      typeof window !== "undefined" ? window.__CHATBOOK_STORE_CONFIG__ : undefined;
+    storeRef.current = createChatBookStore(storeOverrides);
   }
   const store = storeRef.current;
 
   const [snapshot, setSnapshot] = useState<DataSnapshot>(() => store.getSnapshot());
-  const [micDenied, setMicDenied] = useState(false);
-  const [moved, setMoved] = useState(false);
 
   const snapshotRef = useRef<DataSnapshot>(snapshot);
   snapshotRef.current = snapshot;
@@ -123,9 +137,8 @@ export default function Pick() {
   const ambientTransition = useRef(false);
   const bufferedAmbient = useRef<ListenSuggestResponse | null>(null);
 
-  const { deck, tone, online, waiting, error, persona } = snapshot;
+  const { deck, peekCard, online, waiting } = snapshot;
   const view = deck.at >= 0 ? deck.cards[deck.at] : null;
-  const isAiView = Boolean(view?.card?.ref.startsWith("ai:"));
 
   const manualReadGraceMs =
     typeof window !== "undefined"
@@ -135,20 +148,52 @@ export default function Pick() {
 
   const pickCardRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const underlayRef = useRef<HTMLDivElement>(null);
+  const promotedUnderlayRef = useRef<string | null>(null);
   const shownKey = useRef("");
-  const pending = useRef<"swipe" | "next" | "back" | "tone" | null>(null);
+  const pending = useRef<"swipe" | "next" | "back" | null>(null);
   const busy = useRef(false);
   const unmounted = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   const springTimer = useRef<number | undefined>(undefined);
   const dragRef = useRef<DragState | null>(null);
 
-  const setStamps = useCallback((likeAlpha: number, passAlpha: number) => {
-    const el = cardRef.current;
-    if (!el) return;
-    el.style.setProperty("--like-alpha", String(likeAlpha));
-    el.style.setProperty("--pass-alpha", String(passAlpha));
+  const hideUnderlay = useCallback(() => {
+    const under = underlayRef.current;
+    if (!under) return;
+    under.style.transition = "none";
+    under.style.visibility = "hidden";
+    under.style.opacity = "0";
+    under.style.transform = "";
   }, []);
+
+  const revealUnderlayProgress = useCallback((progress: number, settleMs = 0) => {
+    const under = underlayRef.current;
+    if (!under || !snapshotRef.current.peekCard) return;
+    const p = Math.max(0, Math.min(1, progress));
+    const scale = 0.988 + 0.012 * p;
+    const liftY = (1 - p) * 5;
+    const opacity = 0.92 + 0.08 * p;
+    under.style.visibility = "visible";
+    under.style.transition =
+      settleMs > 0
+        ? `transform ${settleMs}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${settleMs}ms ease`
+        : "none";
+    under.style.transform =
+      p >= 1 ? "" : `translate3d(0, ${liftY}px, 0) scale(${scale})`;
+    under.style.opacity = String(opacity);
+  }, []);
+
+  const setStamps = useCallback(
+    (likeAlpha: number, passAlpha: number, edgeAlpha = 0) => {
+      const el = cardRef.current;
+      if (!el) return;
+      el.style.setProperty("--like-alpha", String(likeAlpha));
+      el.style.setProperty("--pass-alpha", String(passAlpha));
+      el.style.setProperty("--edge-alpha", String(edgeAlpha));
+    },
+    []
+  );
 
   const placeRest = useCallback(
     (ms: number) => {
@@ -160,9 +205,12 @@ export default function Pick() {
           : "none";
       el.style.transform = "";
       el.style.opacity = "1";
-      setStamps(0, 0);
+      setStamps(0, 0, 0);
+      if (ms === 0) {
+        hideUnderlay();
+      }
     },
-    [setStamps]
+    [hideUnderlay, setStamps]
   );
 
   const placeDrag = useCallback(
@@ -173,40 +221,46 @@ export default function Pick() {
       if (dx === 0) {
         el.style.transform = "";
         el.style.opacity = "1";
-        setStamps(0, 0);
+        setStamps(0, 0, 0);
+        hideUnderlay();
         return;
       }
+      const progress = Math.min(Math.abs(dx) / SWIPE_COMMIT_PX, 1);
       const yArc = Math.abs(dx) * 0.04;
       const deg = Math.max(-14, Math.min(14, dx * 0.045));
       el.style.transform = `translate3d(${dx}px, ${yArc}px, 0) rotate(${deg}deg)`;
       el.style.opacity = String(1 - Math.min(Math.abs(dx) / 520, 0.25));
       setStamps(
-        dx > 0 ? Math.min(dx / SWIPE_COMMIT_PX, 1) : 0,
-        dx < 0 ? Math.min(-dx / SWIPE_COMMIT_PX, 1) : 0
+        dx > 0 ? progress : 0,
+        dx < 0 ? progress : 0,
+        Math.min(1, Math.abs(dx) / 28)
       );
+      revealUnderlayProgress(progress, 0);
     },
-    [setStamps]
+    [hideUnderlay, revealUnderlayProgress, setStamps]
   );
 
   const enterRise = useCallback(() => {
     const el = cardRef.current;
     if (!el) return;
+    hideUnderlay();
     if (reducedMotion()) {
       placeRest(0);
       return;
     }
     el.style.transition = "none";
-    el.style.transform = "translate3d(0, 10px, 0) scale(0.95)";
+    el.style.transform = "translate3d(0, 10px, 0) scale(0.985)";
     el.style.opacity = "0.35";
-    setStamps(0, 0);
+    setStamps(0, 0, 0);
     requestAnimationFrame(() =>
       requestAnimationFrame(() => placeRest(ENTER_MS))
     );
-  }, [placeRest, setStamps]);
+  }, [hideUnderlay, placeRest, setStamps]);
 
   const enterAmbient = useCallback(() => {
     const el = cardRef.current;
     if (!el) return;
+    hideUnderlay();
     if (reducedMotion()) {
       placeRest(0);
       return;
@@ -214,11 +268,11 @@ export default function Pick() {
     el.style.transition = "none";
     el.style.transform = `translate3d(0, ${AMBIENT_ENTER_PX}px, 0)`;
     el.style.opacity = "0.25";
-    setStamps(0, 0);
+    setStamps(0, 0, 0);
     requestAnimationFrame(() =>
       requestAnimationFrame(() => placeRest(AMBIENT_ENTER_MS))
     );
-  }, [placeRest, setStamps]);
+  }, [hideUnderlay, placeRest, setStamps]);
 
   const applyAmbientBatch = useCallback(
     (result: ListenSuggestResponse) => {
@@ -285,16 +339,18 @@ export default function Pick() {
     window.clearTimeout(springTimer.current);
     if (ms === 0) {
       springTimer.current = undefined;
+      hideUnderlay();
       flushBufferedAmbient();
       return;
     }
     springTimer.current = window.setTimeout(() => {
       springTimer.current = undefined;
       if (!unmounted.current) {
+        hideUnderlay();
         flushBufferedAmbient();
       }
     }, ms);
-  }, [flushBufferedAmbient, placeRest]);
+  }, [flushBufferedAmbient, hideUnderlay, placeRest]);
 
   const commitSwipe = useCallback(
     (kind: FeedbackKind) => {
@@ -305,21 +361,23 @@ export default function Pick() {
 
       cancelActiveDrag();
       const isLike = kind === "like";
-      setMoved(true);
+      const flyOutX = computeFlyOutX();
       lastManualNavAt.current = Date.now();
       busy.current = true;
       pending.current = "swipe";
+      promotedUnderlayRef.current = snap.peekCard?.ref ?? null;
 
       const ms = reducedMotion() ? 0 : EXIT_MS;
+      revealUnderlayProgress(1, ms);
       const el = cardRef.current;
       if (el) {
         el.style.transition =
           ms > 0
             ? `transform ${ms}ms cubic-bezier(0.22, 0.61, 0.36, 1), opacity ${ms}ms ease`
             : "none";
-        el.style.transform = `translate3d(${isLike ? FLY_OUT_X : -FLY_OUT_X}px, ${FLY_OUT_Y}px, 0) rotate(${isLike ? FLY_OUT_DEG : -FLY_OUT_DEG}deg)`;
+        el.style.transform = `translate3d(${isLike ? flyOutX : -flyOutX}px, ${FLY_OUT_Y}px, 0) rotate(${isLike ? FLY_OUT_DEG : -FLY_OUT_DEG}deg)`;
         el.style.opacity = "0";
-        setStamps(isLike ? 1 : 0, isLike ? 0 : 1);
+        setStamps(isLike ? 1 : 0, isLike ? 0 : 1, 1);
       }
 
       window.clearTimeout(timer.current);
@@ -344,19 +402,36 @@ export default function Pick() {
             nextKey === shownKey.current
           ) {
             pending.current = null;
-            enterRise();
+            if (
+              promotedUnderlayRef.current &&
+              nextView?.card?.ref === promotedUnderlayRef.current
+            ) {
+              promotedUnderlayRef.current = null;
+              placeRest(0);
+            } else {
+              promotedUnderlayRef.current = null;
+              enterRise();
+            }
             flushBufferedAmbient();
           }
         });
       }, ms);
     },
-    [cancelActiveDrag, enterRise, flushBufferedAmbient, setStamps, store]
+    [
+      cancelActiveDrag,
+      enterRise,
+      flushBufferedAmbient,
+      placeRest,
+      revealUnderlayProgress,
+      setStamps,
+      store,
+    ]
   );
 
   const forward = useCallback(() => {
     if (busy.current || snapshotRef.current.waiting) return;
     cancelActiveDrag();
-    setMoved(true);
+    promotedUnderlayRef.current = null;
     lastManualNavAt.current = Date.now();
     pending.current = "next";
     void Promise.resolve(store.goForward()).finally(() => {
@@ -384,30 +459,11 @@ export default function Pick() {
   const back = useCallback(() => {
     if (busy.current || snapshotRef.current.deck.at <= 0) return;
     cancelActiveDrag();
-    setMoved(true);
+    promotedUnderlayRef.current = null;
     lastManualNavAt.current = Date.now();
     pending.current = "back";
     store.goBack();
   }, [cancelActiveDrag, store]);
-
-  const chooseTone = useCallback(
-    (next: Tone) => {
-      window.clearTimeout(timer.current);
-      timer.current = undefined;
-      cancelActiveDrag();
-      busy.current = false;
-      pending.current = "tone";
-      const chosen = snapshotRef.current.tone === next ? null : next;
-      lastManualNavAt.current = 0;
-      bufferedAmbient.current = null;
-      ambientTransition.current = false;
-      controllerRef.current?.notifyToneChange(chosen);
-      placeRest(0);
-      shownKey.current = "";
-      void store.setTone(chosen);
-    },
-    [cancelActiveDrag, placeRest, store]
-  );
 
   const handleDragStart = useCallback(
     (
@@ -417,10 +473,17 @@ export default function Pick() {
       touchId: number | null = null,
       pointerId: number | null = null
     ) => {
+      if (dragRef.current !== null) return;
       const snap = snapshotRef.current;
       const active =
         snap.deck.at >= 0 ? (snap.deck.cards[snap.deck.at]?.card ?? null) : null;
-      if (!active || busy.current || snap.waiting) return;
+      if (!active) {
+        if (!snap.waiting && snap.error) {
+          void store.init();
+        }
+        return;
+      }
+      if (busy.current || snap.waiting) return;
       if (
         source === "touch" &&
         (clientX < EDGE_GUARD_PX || clientX > window.innerWidth - EDGE_GUARD_PX)
@@ -440,7 +503,7 @@ export default function Pick() {
         samples: [{ x: clientX, t: performance.now() }],
       };
     },
-    []
+    [store]
   );
 
   const handleDragMove = useCallback(
@@ -458,12 +521,11 @@ export default function Pick() {
 
       if (d.axis === null) {
         if (Math.abs(dx) < AXIS_PX && Math.abs(dy) < AXIS_PX) return;
-        d.axis = Math.abs(dx) >= Math.abs(dy) * 0.8 ? "x" : "y";
+        d.axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
       }
       if (d.axis !== "x") return;
 
       d.dx = dx;
-      setMoved(true);
       placeDrag(dx);
     },
     [placeDrag]
@@ -476,6 +538,7 @@ export default function Pick() {
       dragRef.current = null;
 
       if (d.axis !== "x") {
+        hideUnderlay();
         flushBufferedAmbient();
         return;
       }
@@ -486,12 +549,12 @@ export default function Pick() {
 
       const vx = computeVelocityX(d.samples, d.startX + d.dx, performance.now());
       if (
-        d.dx >= SWIPE_COMMIT_PX ||
+        (d.dx >= SWIPE_COMMIT_PX && vx > -REVERSE_CANCEL_VX) ||
         (d.dx >= FLICK_MIN_PX && vx >= FLICK_MIN_VX)
       ) {
         commitSwipe("like");
       } else if (
-        d.dx <= -SWIPE_COMMIT_PX ||
+        (d.dx <= -SWIPE_COMMIT_PX && vx < REVERSE_CANCEL_VX) ||
         (d.dx <= -FLICK_MIN_PX && vx <= -FLICK_MIN_VX)
       ) {
         commitSwipe("dislike");
@@ -499,7 +562,7 @@ export default function Pick() {
         springBack();
       }
     },
-    [commitSwipe, flushBufferedAmbient, springBack]
+    [commitSwipe, flushBufferedAmbient, hideUnderlay, springBack]
   );
 
   const onTouchStart = useCallback(
@@ -567,7 +630,18 @@ export default function Pick() {
   const onPointerDown = useCallback(
     (e: PointerEvent<HTMLDivElement>) => {
       if (e.pointerType !== "mouse" || e.button !== 0) return;
-      if (e.target instanceof HTMLElement && e.target.closest("button")) return;
+      if (dragRef.current !== null || busy.current || snapshotRef.current.waiting) {
+        return;
+      }
+      const snap = snapshotRef.current;
+      const active =
+        snap.deck.at >= 0 ? (snap.deck.cards[snap.deck.at]?.card ?? null) : null;
+      if (!active) {
+        if (!snap.waiting && snap.error) {
+          void store.init();
+        }
+        return;
+      }
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
@@ -575,7 +649,7 @@ export default function Pick() {
       }
       handleDragStart("mouse", e.clientX, e.clientY, null, e.pointerId);
     },
-    [handleDragStart]
+    [handleDragStart, store]
   );
 
   const onPointerMove = useCallback(
@@ -635,7 +709,7 @@ export default function Pick() {
     };
   }, [store]);
 
-  // Mount continuous background ambient listening controller.
+  // Mount continuous background ambient listening controller, unified with store connectivity.
   useEffect(() => {
     const overrides = window.__CHATBOOK_LISTEN_CONFIG__ ?? {};
     const controller = createAmbientController<MediaStream>(
@@ -645,7 +719,14 @@ export default function Pick() {
       }),
       {
         onSuggestions: (result) => applyAmbientBatch(result),
-        onMicStatus: (status) => setMicDenied(status === "denied"),
+        onNetworkDegraded: () => {
+          store.reportNetworkDegraded();
+          controllerRef.current?.setOnline(false);
+        },
+        onAuthPaused: () => {
+          store.reportAuthPaused();
+          controllerRef.current?.setOnline(false);
+        },
       },
       {
         ...overrides,
@@ -659,12 +740,17 @@ export default function Pick() {
 
     const onGesture = () => controller.notifyUserGesture();
     const onVisibility = () => controller.setVisible(!document.hidden);
+    const onWindowBlur = () => {
+      cancelActiveDrag();
+      flushBufferedAmbient();
+    };
 
     document.addEventListener("pointerup", onGesture, { passive: true });
     document.addEventListener("touchend", onGesture, { passive: true });
     document.addEventListener("click", onGesture, { passive: true });
     document.addEventListener("keydown", onGesture, { passive: true });
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", onWindowBlur);
 
     controller.start();
 
@@ -674,12 +760,13 @@ export default function Pick() {
       document.removeEventListener("click", onGesture);
       document.removeEventListener("keydown", onGesture);
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", onWindowBlur);
       controller.stop();
       if (controllerRef.current === controller) {
         controllerRef.current = null;
       }
     };
-  }, [applyAmbientBatch, store]);
+  }, [applyAmbientBatch, cancelActiveDrag, flushBufferedAmbient, store]);
 
   useEffect(() => {
     controllerRef.current?.setOnline(online);
@@ -699,12 +786,24 @@ export default function Pick() {
       ) {
         return;
       }
-      if (
-        busy.current ||
-        snapshotRef.current.waiting ||
-        dragRef.current !== null
-      ) {
+      const snap = snapshotRef.current;
+      if (busy.current || snap.waiting || dragRef.current !== null) {
         return;
+      }
+      const active =
+        snap.deck.at >= 0 ? (snap.deck.cards[snap.deck.at]?.card ?? null) : null;
+      if (!active && snap.error) {
+        if (
+          event.key === "ArrowRight" ||
+          event.key === "ArrowLeft" ||
+          event.key === "ArrowDown" ||
+          event.key === " " ||
+          event.key === "Enter"
+        ) {
+          event.preventDefault();
+          void store.init();
+          return;
+        }
       }
 
       if (event.key === "ArrowRight") {
@@ -715,38 +814,37 @@ export default function Pick() {
         commitSwipe("dislike");
       } else if (event.key === "ArrowUp" || event.key === "Backspace") {
         event.preventDefault();
-        if (snapshotRef.current.deck.at > 0) {
+        if (snap.deck.at > 0) {
           back();
         }
       } else if (event.key === "ArrowDown" || event.key === " ") {
-        if (
-          event.key === " " &&
-          target instanceof Element &&
-          target.closest("button, a, [role='button']") !== null
-        ) {
-          return;
-        }
         event.preventDefault();
         forward();
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [back, commitSwipe, forward]);
+  }, [back, commitSwipe, forward, store]);
 
   const currentKey =
     deck.at >= 0 ? `${deck.at}:${view?.card?.ref ?? "empty"}` : "";
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (deck.at >= 0 && currentKey !== shownKey.current) {
       shownKey.current = currentKey;
       const wasAmbient = ambientTransition.current;
       const p = pending.current;
+      const promotedRef = promotedUnderlayRef.current;
       ambientTransition.current = false;
       pending.current = null;
+      promotedUnderlayRef.current = null;
       busy.current = false;
       if (wasAmbient) {
         enterAmbient();
+      } else if (p === "swipe" && promotedRef && view?.card?.ref === promotedRef) {
+        // Underlay sheet was already revealed in place underneath during the swipe:
+        // promote directly at rest with zero flash or re-bounce!
+        placeRest(0);
       } else if (p !== null) {
         enterRise();
       } else {
@@ -755,6 +853,7 @@ export default function Pick() {
       flushBufferedAmbient();
     } else if (pending.current !== null && !waiting && !busy.current) {
       pending.current = null;
+      promotedUnderlayRef.current = null;
       placeRest(SPRING_MS);
       flushBufferedAmbient();
     }
@@ -765,33 +864,15 @@ export default function Pick() {
     enterRise,
     flushBufferedAmbient,
     placeRest,
+    view?.card?.ref,
     waiting,
   ]);
 
-  const baseFooter = isAiView
-    ? "From your chat · swipe right or left"
-    : view
-      ? `${view.pool} to choose from`
-      : null;
-  const footerLine = baseFooter
-    ? online
-      ? baseFooter
-      : `${baseFooter} · Offline`
-    : !online
-      ? "Offline"
-      : null;
-
-  const showPersonaBar =
-    Boolean(persona.summary) && persona.totalLikes + persona.totalDislikes >= 2;
-  const showError = online && Boolean(error) && !view?.card;
   const showWaiting = waiting && !view?.card;
 
   return (
     <div className="wrap pick">
-      <PageHeader sub="something to talk about" />
-
-      {showError ? <div className="err">{error}</div> : null}
-
+      <h1 className="sr-only">Chat Book</h1>
       <div
         ref={pickCardRef}
         className={`pick-card${showWaiting ? " waiting" : ""}${view?.card ? " has-card" : ""}`}
@@ -805,110 +886,24 @@ export default function Pick() {
         onPointerCancel={onPointerCancel}
         onLostPointerCapture={onLostPointerCapture}
       >
-        <div className="deal" ref={cardRef}>
-          {view?.card ? (
-            <TopicCard card={view.card} key={view.card.ref} />
-          ) : view && !showWaiting ? (
-            <div className="empty">
-              Nothing to deal here.
-              <br />
-              {tone ? (
-                <>
-                  Try{" "}
-                  <button
-                    type="button"
-                    className="ghost"
-                    onClick={() => chooseTone(tone)}
-                  >
-                    either kind
-                  </button>
-                  .
-                </>
-              ) : (
-                <>
-                  The notebook is empty — seed it with <code>pnpm seed</code>, then{" "}
-                  <code>pnpm push</code>.
-                </>
-              )}
+        <div className="underlay-sheet" ref={underlayRef} aria-hidden="true" inert>
+          {peekCard ? (
+            <div className="underlay-body">
+              <p className="underlay-opener">{peekCard.topic.opener}</p>
+              {peekCard.topic.followups && peekCard.topic.followups.length > 0 ? (
+                <ul className="underlay-next">
+                  {peekCard.topic.followups.map((followup, idx) => (
+                    <li key={`${idx}:${followup}`}>{followup}</li>
+                  ))}
+                </ul>
+              ) : null}
             </div>
           ) : null}
         </div>
-      </div>
-
-      {view?.card && !moved ? (
-        <div className="swipe-hint" aria-hidden="true">
-          <span className="by-touch">← pass · swipe · like →</span>
-          <span className="by-pointer">← pass · → like · ↑ back</span>
+        <div className="deal" ref={cardRef}>
+          {view?.card ? <TopicCard card={view.card} key={view.card.ref} /> : null}
         </div>
-      ) : null}
-
-      <div className="card-actions" role="group" aria-label="Card actions">
-        <button
-          type="button"
-          className="action-btn back"
-          aria-label="Previous topic"
-          disabled={deck.at <= 0 || !view?.card}
-          onClick={back}
-        >
-          <span aria-hidden="true">↩</span>
-        </button>
-        <button
-          type="button"
-          className={`action-btn pass${view?.card?.disliked ? " on" : ""}`}
-          aria-label="Pass on this topic"
-          aria-pressed={Boolean(view?.card?.disliked)}
-          disabled={!view?.card}
-          onClick={() => commitSwipe("dislike")}
-        >
-          <span aria-hidden="true">👎</span>
-        </button>
-        <button
-          type="button"
-          className={`action-btn like${view?.card?.liked ? " on" : ""}`}
-          aria-label="Like this topic"
-          aria-pressed={Boolean(view?.card?.liked)}
-          disabled={!view?.card}
-          onClick={() => commitSwipe("like")}
-        >
-          <span aria-hidden="true">👍</span>
-        </button>
       </div>
-
-      <div className="strip tones" role="group" aria-label="What kind of topic">
-        {TONE_BUTTONS.map((option) => (
-          <button
-            key={option.id}
-            type="button"
-            className={`chip tone${tone === option.id ? " on" : ""}`}
-            aria-pressed={tone === option.id}
-            onClick={() => chooseTone(option.id)}
-          >
-            {option.label}
-          </button>
-        ))}
-      </div>
-
-      {footerLine ? <p className="pick-count">{footerLine}</p> : null}
-
-      {showPersonaBar ? (
-        <p className="persona-bar">
-          <span className="persona-label">Style: {persona.summary}</span>
-          <button
-            type="button"
-            className="persona-reset"
-            aria-label="Reset style profile"
-            onClick={() => store.resetPersona()}
-          >
-            Reset
-          </button>
-        </p>
-      ) : null}
-
-      {micDenied ? (
-        <p className="mic-hint" role="status">
-          Mic access is off — allow it in browser settings for live updates.
-        </p>
-      ) : null}
     </div>
   );
 }

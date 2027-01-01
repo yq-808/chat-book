@@ -178,6 +178,7 @@ export async function serveStatic(
   const headers: Record<string, string> = {
     "content-type": type,
     "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
+    "x-content-type-options": "nosniff",
   };
   if (decoded === "/sw.js" || pathname === "/sw.js") {
     headers["service-worker-allowed"] = "/";

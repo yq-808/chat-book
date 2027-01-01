@@ -19,6 +19,10 @@ const PREFERRED_MIMES = [
 const DEFAULT_SAMPLE_MS = 150;
 const DEFAULT_RMS_THRESHOLD = 0.015;
 const DEFAULT_MIN_ACTIVE_FRAMES = 3;
+const SPEECH_AUDIO_BITS_PER_SECOND = 20_000;
+
+/** Post-`MediaRecorder.stop()` safety timeout so hung mobile recorders never stall ambient loops. */
+export const RECORDER_STOP_WATCHDOG_MS = 3_000;
 
 /** Mount-time `NotAllowedError` faster than this when Permissions API is
  *  unavailable is treated as an immediate autoplay/gesture policy rejection
@@ -265,8 +269,8 @@ function createFailOpenMonitor(): SpeechMonitor {
  * Monitors RMS voice activity across each rolling window.
  *
  * Fails open (`{ measured: false, hasSpeech: true }`) whenever `AudioContext`
- * is unavailable or still suspended on iOS Safari before the first tap so
- * real speech is never dropped.
+ * is unavailable or still suspended/interrupted on iOS Safari before the first
+ * tap so real speech is never dropped.
  */
 export function createSpeechMonitor(
   stream: MediaStream,
@@ -373,9 +377,9 @@ export function createSpeechMonitor(
 }
 
 /**
- * Records a single rolling audio window with a fresh `MediaRecorder` so every
- * emitted `Blob` carries standalone container headers, without stopping the
- * underlying `MediaStream` tracks.
+ * Records a single rolling audio window with a fresh `MediaRecorder` at low
+ * speech bitrate (~20 kbps) so poor-network uploads stay compact and every
+ * emitted `Blob` carries standalone container headers.
  */
 export function recordAudioWindow(
   stream: MediaStream,
@@ -385,16 +389,27 @@ export function recordAudioWindow(
   let recorder: MediaRecorder;
   try {
     recorder = chosenMime
-      ? new MediaRecorder(stream, { mimeType: chosenMime })
-      : new MediaRecorder(stream);
+      ? new MediaRecorder(stream, {
+          mimeType: chosenMime,
+          audioBitsPerSecond: SPEECH_AUDIO_BITS_PER_SECOND,
+        })
+      : new MediaRecorder(stream, {
+          audioBitsPerSecond: SPEECH_AUDIO_BITS_PER_SECOND,
+        });
   } catch {
     try {
-      recorder = new MediaRecorder(stream);
-    } catch (err) {
-      return {
-        promise: Promise.reject(err),
-        cancel() {},
-      };
+      recorder = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime })
+        : new MediaRecorder(stream);
+    } catch {
+      try {
+        recorder = new MediaRecorder(stream);
+      } catch (err) {
+        return {
+          promise: Promise.reject(err),
+          cancel() {},
+        };
+      }
     }
   }
 
@@ -403,6 +418,7 @@ export function recordAudioWindow(
   let cancelled = false;
   let settled = false;
   let stopTimer: ReturnType<typeof setTimeout> | null = null;
+  let stopWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
   let resolvePromise: ((value: RecordedAudio | null) => void) | null = null;
   let rejectPromise: ((reason?: unknown) => void) | null = null;
 
@@ -410,6 +426,10 @@ export function recordAudioWindow(
     if (stopTimer !== null) {
       globalThis.clearTimeout(stopTimer);
       stopTimer = null;
+    }
+    if (stopWatchdogTimer !== null) {
+      globalThis.clearTimeout(stopWatchdogTimer);
+      stopWatchdogTimer = null;
     }
   };
 
@@ -473,7 +493,30 @@ export function recordAudioWindow(
           recorder.stop();
         } catch (err) {
           settleReject(err);
+          return;
         }
+      }
+      if (!cancelled && !settled) {
+        stopWatchdogTimer = globalThis.setTimeout(() => {
+          stopWatchdogTimer = null;
+          if (cancelled || settled) return;
+          recorder.ondataavailable = null;
+          recorder.onstop = null;
+          recorder.onerror = null;
+          if (chunks.length > 0) {
+            const mimeType =
+              recorder.mimeType || chosenMime || chunks[0]?.type || "audio/webm";
+            const blob = new Blob(chunks, { type: mimeType });
+            settleResolve({
+              blob,
+              blobSize: blob.size,
+              mimeType,
+              durationMs: Math.max(0, Date.now() - startedAt),
+            });
+          } else {
+            settleReject(new Error("Audio recording stop timed out."));
+          }
+        }, RECORDER_STOP_WATCHDOG_MS);
       }
     }, Math.max(0, durationMs));
   });

@@ -1,14 +1,15 @@
 /**
- * Zero-button continuous ambient listening E2E specs.
+ * Zero-button, zero-banner continuous ambient listening E2E specs.
  *
  * Stubs `mediaDevices`, `MediaRecorder`, `AudioContext`/`AnalyserNode`, and
  * `permissions.query` deterministically in the browser and intercepts
  * `/api/listen/status` + `/api/listen/suggest` to verify continuous rolling
- * windows, silence skipping, quiet-room & 503 resilience, tone propagation
- * with stale-request abort, iOS Safari gesture-gated autoplay + suspended
- * `AudioContext` recovery, `permissions.query` unsupported (`"unknown"`)
- * elapsed-time classification, `visibilitychange` pause/resume, and explicit
- * mic-denial degradation.
+ * windows, silence skipping, quiet-room & 503 silent resilience, manual-read
+ * grace period queueing without flashing over the active sheet, iOS Safari
+ * gesture-gated autoplay + suspended `AudioContext` recovery via natural sheet
+ * interaction, `permissions.query` unsupported (`"unknown"`) elapsed-time
+ * classification, `visibilitychange` pause/resume, and silent mic-denial
+ * degradation (`0` `.mic-hint`, `0` `.err`, `0` `<button>`).
  */
 
 import { expect, test, type Page } from "@playwright/test";
@@ -48,7 +49,7 @@ interface SuggestBody {
 const aiCard = (
   id: string,
   opener: string,
-  sourceTitle = "From chat",
+  sourceTitle = "From your chat",
   followup = "Anyone else feel that way?"
 ) => ({
   ref: `ai:${id}`,
@@ -194,8 +195,6 @@ async function installFakeMic(page: Page, opts: FakeMicOpts = {}): Promise<void>
       state: "running" | "suspended" | "closed" = initialCtxState;
       private autoResumeBlocked = initialCtxState === "suspended";
       resume(): Promise<void> {
-        // On iOS Safari, createSpeechMonitor's mount-time `ctx.resume()` stays
-        // suspended until a user gesture invokes `monitor.resume()`.
         if (this.autoResumeBlocked) {
           this.autoResumeBlocked = false;
           return Promise.resolve();
@@ -277,9 +276,8 @@ async function installFakeMic(page: Page, opts: FakeMicOpts = {}): Promise<void>
   }, opts);
 }
 
-test("(a) auto-starts continuous ambient listening, runs >=2 cycles, preserves history, never dims card", async ({
+test("(a) auto-starts continuous ambient listening, runs >=2 cycles, renders pure tagless sheet, preserves history, never dims card", async ({
   page,
-  isMobile,
 }) => {
   const { pageErrors, consoleErrors } = trackErrors(page);
   await mockStatus(page);
@@ -321,10 +319,10 @@ test("(a) auto-starts continuous ambient listening, runs >=2 cycles, preserves h
   initialLoaded = true;
 
   const initialFixture = await page.locator(".topic .opener").innerText();
-  await expect(page.locator(".strip button")).toHaveCount(2);
-  await expect(page.locator(".card-actions button")).toHaveCount(3);
-  await expect(page.locator(".topic button")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /listen|record|stop/i })).toHaveCount(0);
+  await expect(page.locator("button")).toHaveCount(0);
+  await expect(page.locator(".pick-count")).toHaveCount(0);
+  await expect(page.locator(".topic .from")).toHaveCount(0);
+  await expect(page.locator(".topic .ai-tag")).toHaveCount(0);
 
   const countAtReady = calls.length;
   await expect
@@ -336,9 +334,11 @@ test("(a) auto-starts continuous ambient listening, runs >=2 cycles, preserves h
   expect(calls[1]?.body.previousHeard).toBe("heard cycle 1");
 
   await expect(page.locator(".topic .opener")).toContainText("AI cycle");
-  await expect(page.locator(".pick-count")).toHaveText("From your chat · swipe right or left");
+  await expect(page.locator(".pick-count")).toHaveCount(0);
+  await expect(page.locator(".topic .from")).toHaveCount(0);
+  await expect(page.locator(".topic .ai-tag")).toHaveCount(0);
 
-  // Walk queued AI ideas forward, and walk back to recover the original fixture card.
+  // Walk queued AI ideas forward, and walk back to recover the original fixture sheet.
   const currentAi = await page.locator(".topic .opener").innerText();
   await page.keyboard.press("ArrowDown");
   await expect(page.locator(".topic .opener")).not.toHaveText(currentAi);
@@ -350,8 +350,8 @@ test("(a) auto-starts continuous ambient listening, runs >=2 cycles, preserves h
   }).toPass({ timeout: 5_000 });
 
   const over = await overflow(page);
-  expect(over.x).toBeLessThanOrEqual(1);
-  if (isMobile) expect(over.y).toBeLessThanOrEqual(1);
+  expect(over.x).toBe(0);
+  expect(over.y).toBe(0);
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });
@@ -396,7 +396,7 @@ test("(b) skips silent windows and fires suggest once speech amplitude starts", 
   expect(consoleErrors).toEqual([]);
 });
 
-test("(c) leaves active card untouched on quiet: true and silently backs off on 503", async ({
+test("(c) leaves active sheet untouched on quiet: true and silently backs off on 503", async ({
   page,
 }) => {
   const { pageErrors, consoleErrors } = trackErrors(page);
@@ -461,8 +461,6 @@ test("(c) leaves active card untouched on quiet: true and silently backs off on 
   await expect(page.locator(".topic .opener")).toContainText("FIXTURE");
   const initialOpener = await page.locator(".topic .opener").innerText();
 
-  // Wait for request #1 to arrive, release it, and wait until request #2 arrives
-  // (proving the browser finished processing #1's `quiet: true` payload) while #2 is still held.
   await expect.poll(() => n, { timeout: 5_000 }).toBeGreaterThanOrEqual(1);
   const res1 = page.waitForResponse(
     (res) => res.url().includes("/api/listen/suggest") && res.status() === 200
@@ -472,8 +470,6 @@ test("(c) leaves active card untouched on quiet: true and silently backs off on 
   await expect.poll(() => n, { timeout: 5_000 }).toBeGreaterThanOrEqual(2);
   await expect(page.locator(".topic .opener")).toHaveText(initialOpener);
 
-  // Release request #2 (503), wait for its response and request #3's post-backoff arrival,
-  // and verify zero `.err` banner appeared in the UI.
   const res2 = page.waitForResponse(
     (res) => res.url().includes("/api/listen/suggest") && res.status() === 503
   );
@@ -483,7 +479,6 @@ test("(c) leaves active card untouched on quiet: true and silently backs off on 
   await expect(page.locator(".topic .opener")).toHaveText(initialOpener);
   await expect(page.locator(".err")).toHaveCount(0);
 
-  // Release request #3 and verify clean recovery.
   releaseThird();
   await expect(page.locator(".topic .opener")).toHaveText("AI recovered cleanly");
   await expect(page.locator(".err")).toHaveCount(0);
@@ -491,147 +486,93 @@ test("(c) leaves active card untouched on quiet: true and silently backs off on 
   expect(consoleErrors.filter((e) => !/Failed to load resource.*503/i.test(e))).toEqual([]);
 });
 
-test("(d) clicking Fun aborts in-flight suggest, keeps mic alive, never flashes stale card, sends tone: fun", async ({
+test("(d) manual sheet advance enters read-grace so incoming ambient cards queue ahead without replacing the active sheet, keeping mic stream alive", async ({
   page,
 }) => {
   const { pageErrors, consoleErrors } = trackErrors(page);
   await mockStatus(page);
-  await installFakeMic(page, { initialSpeech: true });
+  await installFakeMic(page, { initialSpeech: false });
 
-  const bodies: SuggestBody[] = [];
-  let abortedSuggestRequests = 0;
-  page.on("requestfailed", (req) => {
-    if (req.url().includes("/api/listen/suggest")) {
-      abortedSuggestRequests += 1;
-    }
-  });
-
-  let releaseFirst!: () => void;
-  const firstPending = new Promise<void>((r) => {
-    releaseFirst = r;
-  });
-  let releaseSecond!: () => void;
-  const secondPending = new Promise<void>((r) => {
-    releaseSecond = r;
-  });
-
+  let suggestCalls = 0;
   await page.route("**/api/listen/suggest", async (route) => {
-    const body = (route.request().postDataJSON() ?? {}) as SuggestBody;
-    const seq = bodies.push(body);
-    if (seq === 1) {
-      await firstPending;
-      try {
-        await route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({
-            heard: "stale",
-            language: "en",
-            quiet: false,
-            model: "gemini-3.5-flash-lite",
-            cards: [aiCard("stale", "STALE PRE-FUN OPENER")],
-          }),
-        });
-      } catch {
-        // Request #1 was already aborted on the client by notifyToneChange("fun").
-      }
-      return;
-    }
-    if (seq === 2) {
-      await secondPending;
-    }
+    suggestCalls += 1;
     await route.fulfill({
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
-        heard: "fun chat",
+        heard: "Weekend cooking",
         language: "en",
         quiet: false,
         model: "gemini-3.5-flash-lite",
-        cards: [aiCard("fun1", "FRESH FUN OPENER")],
+        cards: [aiCard("grace1", "AI queued during read grace")],
       }),
     });
   });
 
+  const catalogReady = page.waitForResponse(
+    (res) => res.url().includes("/api/catalog") && res.status() === 200
+  );
   await page.goto("/");
-  await expect(page.locator(".topic .opener")).toContainText("FIXTURE");
-  await expect.poll(() => bodies.length, { timeout: 5_000 }).toBeGreaterThanOrEqual(1);
+  await catalogReady;
+  const firstFixture = await page.locator(".topic .opener").innerText();
+  expect(firstFixture).toContain("FIXTURE");
 
-  // Record every opener string rendered into the DOM from this moment onward (C-3).
+  // Wait for mic stream acquisition on mount before checking stream reuse.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            (globalThis as unknown as { __CHATBOOK_FAKE_MIC__?: FakeMicApi })
+              .__CHATBOOK_FAKE_MIC__?.getUserMediaCalls ?? 0
+        ),
+      { timeout: 3_000 }
+    )
+    .toBe(1);
+
+  // User advances manually (`lastManualNavAt` enters 4s `manualReadGraceMs`).
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator(".topic .opener")).not.toHaveText(firstFixture);
+  const secondFixture = await page.locator(".topic .opener").innerText();
+
+  // Speech starts while user is reading `secondFixture`.
   await page.evaluate(() => {
-    interface NodeLike {
-      textContent: string | null;
-    }
-    interface ObserverCtor {
-      new (cb: () => void): {
-        observe: (target: unknown, opts: { childList: boolean; subtree: boolean; characterData: boolean }) => void;
-      };
-    }
-    interface DomHost {
-      __CHATBOOK_SEEN_OPENERS__?: string[];
-      MutationObserver: ObserverCtor;
-      document: {
-        body: unknown;
-        querySelector: (sel: string) => NodeLike | null;
-      };
-    }
-    const h = globalThis as unknown as DomHost;
-    const seen: string[] = [];
-    const snap = () => {
-      const text = h.document.querySelector(".topic .opener")?.textContent?.trim();
-      if (text && seen[seen.length - 1] !== text) seen.push(text);
-    };
-    snap();
-    const obs = new h.MutationObserver(snap);
-    obs.observe(h.document.body, { childList: true, subtree: true, characterData: true });
-    h.__CHATBOOK_SEEN_OPENERS__ = seen;
+    (
+      globalThis as unknown as { __CHATBOOK_FAKE_MIC__?: FakeMicApi }
+    ).__CHATBOOK_FAKE_MIC__?.setSpeech(true);
   });
 
-  const beforeCalls = await page.evaluate(
-    () =>
-      (globalThis as unknown as { __CHATBOOK_FAKE_MIC__?: FakeMicApi })
-        .__CHATBOOK_FAKE_MIC__?.getUserMediaCalls ?? 0
+  const suggestRes = page.waitForResponse(
+    (res) => res.url().includes("/api/listen/suggest") && res.status() === 200
   );
+  await suggestRes;
+  expect(suggestCalls).toBeGreaterThanOrEqual(1);
 
-  await page.getByRole("button", { name: "Fun", exact: true }).click();
-  await expect(page.locator(".pick-count")).toContainText("3 to choose from");
+  // Stop speech so subsequent cycles don't overwrite the queued batch, and verify
+  // `secondFixture` stayed calmly on screen without flashing away!
+  await page.evaluate(() => {
+    (
+      globalThis as unknown as { __CHATBOOK_FAKE_MIC__?: FakeMicApi }
+    ).__CHATBOOK_FAKE_MIC__?.setSpeech(false);
+  });
+  await page.waitForTimeout(120);
+  await expect(page.locator(".topic .opener")).toHaveText(secondFixture);
 
-  // Finding A-5 / B-1: clicking Fun must abort the in-flight pre-Fun suggest request.
-  await expect.poll(() => abortedSuggestRequests, { timeout: 3_000 }).toBeGreaterThanOrEqual(1);
-  releaseFirst();
-
-  // Hold request #2 on secondPending so we can verify no stale card ever flashed before #2 settles.
-  await expect.poll(() => bodies.length, { timeout: 6_000 }).toBeGreaterThanOrEqual(2);
-  await expect(page.locator(".topic .opener")).toContainText("FIXTURE");
-  const seenBeforeSecond = await page.evaluate(
-    () =>
-      (globalThis as unknown as { __CHATBOOK_SEEN_OPENERS__?: string[] })
-        .__CHATBOOK_SEEN_OPENERS__ ?? []
-  );
-  expect(seenBeforeSecond).not.toContain("STALE PRE-FUN OPENER");
-
-  releaseSecond();
-  await expect(page.locator(".topic .opener")).toHaveText("FRESH FUN OPENER");
+  // Advancing to the next sheet reveals the queued ambient suggestion cleanly.
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator(".topic .opener")).toHaveText("AI queued during read grace");
 
   const afterCalls = await page.evaluate(
     () =>
       (globalThis as unknown as { __CHATBOOK_FAKE_MIC__?: FakeMicApi })
         .__CHATBOOK_FAKE_MIC__?.getUserMediaCalls ?? 0
   );
-  const seenAll = await page.evaluate(
-    () =>
-      (globalThis as unknown as { __CHATBOOK_SEEN_OPENERS__?: string[] })
-        .__CHATBOOK_SEEN_OPENERS__ ?? []
-  );
-
-  expect(afterCalls).toBe(beforeCalls);
-  expect(bodies[1]?.tone).toBe("fun");
-  expect(seenAll).not.toContain("STALE PRE-FUN OPENER");
+  expect(afterCalls).toBe(1);
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });
 
-test("(e) iOS Safari unknown-permission fast NotAllowedError + suspended AudioContext recovers on user activation (A-2, A-3, C-4)", async ({
+test("(e) iOS Safari unknown-permission fast NotAllowedError + suspended AudioContext recovers on natural sheet tap/gesture", async ({
   page,
 }) => {
   const { pageErrors, consoleErrors } = trackErrors(page);
@@ -656,7 +597,7 @@ test("(e) iOS Safari unknown-permission fast NotAllowedError + suspended AudioCo
         language: "en",
         quiet: false,
         model: "gemini-3.5-flash-lite",
-        cards: [aiCard("g1", "AI FUN AFTER GESTURE")],
+        cards: [aiCard("g1", "AI AFTER GESTURE")],
       }),
     });
   });
@@ -675,12 +616,11 @@ test("(e) iOS Safari unknown-permission fast NotAllowedError + suspended AudioCo
     )
     .toBe(1);
 
-  // Fast (<150ms) mount NotAllowedError with unknown permission must enter gesture-required, NOT denied.
   await expect(page.locator(".mic-hint")).toHaveCount(0);
   await expect(page.locator(".err")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /listen|record|stop/i })).toHaveCount(0);
+  await expect(page.locator("button")).toHaveCount(0);
 
-  // Finding A-2: pointerdown / touchstart alone must NOT consume the gesture before pointerup/touchend/click.
+  // pointerdown / touchstart alone must NOT consume the gesture before pointerup/touchend/click.
   await page.evaluate(() => {
     interface EventCtor {
       new (type: string, init?: { bubbles?: boolean }): unknown;
@@ -699,11 +639,10 @@ test("(e) iOS Safari unknown-permission fast NotAllowedError + suspended AudioCo
   );
   expect(callsAfterDownOnly).toBe(1);
 
-  // Clicking Fun dispatches pointerup/click, acquiring the stream and resuming AudioContext to "running".
-  await page.getByRole("button", { name: "Fun", exact: true }).click();
+  // Tapping the full-screen paper sheet dispatches pointerup/click -> acquires stream & resumes AudioContext.
+  await page.locator(".pick-card").click();
   await expect.poll(() => bodies.length, { timeout: 6_000 }).toBeGreaterThanOrEqual(1);
-  expect(bodies[0]?.tone).toBe("fun");
-  await expect(page.locator(".topic .opener")).toHaveText("AI FUN AFTER GESTURE");
+  await expect(page.locator(".topic .opener")).toHaveText("AI AFTER GESTURE");
 
   const ctxState = await page.evaluate(
     () =>
@@ -715,9 +654,8 @@ test("(e) iOS Safari unknown-permission fast NotAllowedError + suspended AudioCo
   expect(consoleErrors).toEqual([]);
 });
 
-test("(f) explicit mic denial shows only understated .mic-hint with zero phone overflow", async ({
+test("(f) explicit mic denial degrades 100% silently with zero .mic-hint, zero .err, and zero phone overflow", async ({
   page,
-  isMobile,
 }) => {
   const { pageErrors, consoleErrors } = trackErrors(page);
   await mockStatus(page);
@@ -727,28 +665,29 @@ test("(f) explicit mic denial shows only understated .mic-hint with zero phone o
     rejectName: "NotAllowedError",
   });
 
-  await page.goto("/");
-  await expect(page.locator(".topic .opener")).toContainText("FIXTURE");
-  await expect(page.locator(".mic-hint")).toBeVisible();
-  await expect(page.locator(".mic-hint")).toHaveText(
-    "Mic access is off — allow it in browser settings for live updates."
+  const catalogReady = page.waitForResponse(
+    (res) => res.url().includes("/api/catalog") && res.status() === 200
   );
-  await expect(page.locator(".err")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /listen|record|stop/i })).toHaveCount(0);
+  await page.goto("/");
+  await catalogReady;
+  const first = await page.locator(".topic .opener").innerText();
+  expect(first).toContain("FIXTURE");
 
-  await page.getByRole("button", { name: "Fun", exact: true }).click();
-  await expect(page.locator(".pick-count")).toContainText("3 to choose from");
-  await page.getByRole("button", { name: "Real", exact: true }).click();
-  await expect(page.locator(".pick-count")).toContainText("3 to choose from");
+  await expect(page.locator(".mic-hint")).toHaveCount(0);
+  await expect(page.locator(".err")).toHaveCount(0);
+  await expect(page.locator("button")).toHaveCount(0);
+
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator(".topic .opener")).not.toHaveText(first);
 
   const over = await overflow(page);
-  expect(over.x).toBeLessThanOrEqual(1);
-  if (isMobile) expect(over.y).toBeLessThanOrEqual(1);
+  expect(over.x).toBe(0);
+  expect(over.y).toBe(0);
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });
 
-test("(g) suspended AudioContext fails open before tap and visibilitychange pauses/resumes cleanly (C-4, C-8)", async ({
+test("(g) suspended AudioContext fails open before tap and visibilitychange pauses/resumes cleanly", async ({
   page,
 }) => {
   const { pageErrors, consoleErrors } = trackErrors(page);
@@ -775,13 +714,11 @@ test("(g) suspended AudioContext fails open before tap and visibilitychange paus
     });
   });
 
-  // 1. Suspended AudioContext before first tap MUST fail open even when FakeAnalyser outputs silence (C-4).
   await page.goto("/");
   await expect(page.locator(".topic .opener")).toContainText("FIXTURE");
   await expect.poll(() => suggestCount, { timeout: 5_000 }).toBeGreaterThanOrEqual(1);
   await expect(page.locator(".topic .opener")).toContainText("AI fail-open");
 
-  // 2. Hiding the tab tears down active recorders and pauses rolling windows; showing resumes cleanly (C-8).
   await page.evaluate(() => {
     interface EventCtor {
       new (type: string): unknown;
@@ -828,7 +765,7 @@ test("(g) suspended AudioContext fails open before tap and visibilitychange paus
   expect(consoleErrors).toEqual([]);
 });
 
-test("(h) slow (>=350ms) prompt dismissal when Permissions API is unknown classifies as denied (A-3)", async ({
+test("(h) slow (>=350ms) prompt dismissal when Permissions API is unknown classifies as denied silently without retry storms", async ({
   page,
 }) => {
   const { pageErrors, consoleErrors } = trackErrors(page);
@@ -842,11 +779,139 @@ test("(h) slow (>=350ms) prompt dismissal when Permissions API is unknown classi
 
   await page.goto("/");
   await expect(page.locator(".topic .opener")).toContainText("FIXTURE");
-  await expect(page.locator(".mic-hint")).toBeVisible();
-  await expect(page.locator(".mic-hint")).toHaveText(
-    "Mic access is off — allow it in browser settings for live updates."
-  );
+  await page.waitForTimeout(600);
+  await expect(page.locator(".mic-hint")).toHaveCount(0);
   await expect(page.locator(".err")).toHaveCount(0);
+  await expect(page.locator("button")).toHaveCount(0);
+
+  const calls = await page.evaluate(
+    () =>
+      (globalThis as unknown as { __CHATBOOK_FAKE_MIC__?: FakeMicApi })
+        .__CHATBOOK_FAKE_MIC__?.getUserMediaCalls ?? 0
+  );
+  expect(calls).toBe(1);
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test("(i) buffers incoming ambient suggestions while an active drag is held and flushes immediately on window blur (A-P2-1 / B-P2-4)", async ({
+  page,
+  isMobile,
+}) => {
+  const { pageErrors, consoleErrors } = trackErrors(page);
+  await mockStatus(page);
+  await installFakeMic(page, { initialSpeech: false });
+
+  let suggestCount = 0;
+  await page.route("**/api/listen/suggest", async (route) => {
+    suggestCount += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        heard: "Mid-drag table chat",
+        language: "en",
+        quiet: false,
+        model: "gemini-3.5-flash-lite",
+        cards: [aiCard("blur-flush-1", "AI flushed on window blur")],
+      }),
+    });
+  });
+
+  const catalogReady = page.waitForResponse(
+    (res) => res.url().includes("/api/catalog") && res.status() === 200
+  );
+  await page.goto("/");
+  await catalogReady;
+  const initialOpener = await page.locator(".topic .opener").innerText();
+  expect(initialOpener).toContain("FIXTURE");
+
+  // Begin and hold an active horizontal drag without lifting.
+  const box = await page.locator(".pick-card").boundingBox();
+  expect(box).not.toBeNull();
+  const startX = Math.round(box!.x + box!.width / 2);
+  const startY = Math.round(box!.y + box!.height / 2);
+
+  if (isMobile) {
+    await page.evaluate(
+      ({ sx, sy }: { sx: number; sy: number }) => {
+        interface EventCtor {
+          new (
+            type: string,
+            init?: { bubbles?: boolean; cancelable?: boolean }
+          ): object;
+        }
+        interface TargetEl {
+          dispatchEvent: (ev: object) => boolean;
+        }
+        const h = globalThis as unknown as {
+          Event: EventCtor;
+          document: { querySelector: (sel: string) => TargetEl | null };
+        };
+        const target = h.document.querySelector(".pick-card");
+        if (!target) throw new Error(".pick-card missing");
+        const fire = (type: string, x: number, y: number) => {
+          const touch = {
+            identifier: 1,
+            target,
+            clientX: x,
+            clientY: y,
+            pageX: x,
+            pageY: y,
+          };
+          const ev = new h.Event(type, { bubbles: true, cancelable: true });
+          Object.defineProperty(ev, "changedTouches", { value: [touch] });
+          Object.defineProperty(ev, "touches", { value: [touch] });
+          Object.defineProperty(ev, "targetTouches", { value: [touch] });
+          target.dispatchEvent(ev);
+        };
+        fire("touchstart", sx, sy);
+        fire("touchmove", sx + 48, sy);
+      },
+      { sx: startX, sy: startY }
+    );
+  } else {
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 48, startY, { steps: 3 });
+  }
+
+  // Deliver an ambient suggestion while dragRef.current !== null.
+  await page.evaluate(() => {
+    (
+      globalThis as unknown as { __CHATBOOK_FAKE_MIC__?: FakeMicApi }
+    ).__CHATBOOK_FAKE_MIC__?.setSpeech(true);
+  });
+  await page.waitForResponse(
+    (res) => res.url().includes("/api/listen/suggest") && res.status() === 200
+  );
+  await page.evaluate(() => {
+    (
+      globalThis as unknown as { __CHATBOOK_FAKE_MIC__?: FakeMicApi }
+    ).__CHATBOOK_FAKE_MIC__?.setSpeech(false);
+  });
+  expect(suggestCount).toBeGreaterThanOrEqual(1);
+
+  // Active sheet must stay unchanged mid-drag while suggestion sits in bufferedAmbient.
+  await page.waitForTimeout(100);
+  await expect(page.locator(".topic .opener")).toHaveText(initialOpener);
+
+  // Window blur cancels the active drag AND flushes bufferedAmbient immediately.
+  await page.evaluate(() => {
+    interface EventCtor {
+      new (type: string): unknown;
+    }
+    const h = globalThis as unknown as {
+      Event: EventCtor;
+      window: { dispatchEvent: (ev: unknown) => boolean };
+    };
+    h.window.dispatchEvent(new h.Event("blur"));
+  });
+
+  await expect(page.locator(".topic .opener")).toHaveText("AI flushed on window blur");
+  if (!isMobile) {
+    await page.mouse.up();
+  }
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });

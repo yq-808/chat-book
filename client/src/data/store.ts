@@ -1,14 +1,23 @@
 // Single Data Layer boundary for Chat Book v2.
 //
-// Owns local snapshot persistence, online `/api/catalog` hydration, offline-first
-// deck drawing (mixing eligible `aiBank` cards with `catalog`), 👍/👎 feedback
-// & persona inference, ambient AI suggestion ingestion, and serialized
-// idempotent `/api/feedback/sync` replay.
+// Owns local snapshot persistence, 0ms bundled cold-start fallback deck,
+// single-flight connectivity coordinator (`online | degraded | probing | auth_paused`)
+// with AWS Full-Jitter exponential backoff + wake probes, online `/api/catalog`
+// hydration, offline-first deck drawing + pre-staged next-sheet underlay peek,
+// 👍/👎 feedback & persona inference, ambient AI suggestion ingestion, and
+// durable `/api/feedback/sync` outbox replay (poison-pill isolation, 401 auth
+// pause, and `keepalive: true` flush on `visibilitychange(hidden)` / `pagehide`).
 
 import {
   getCatalog as apiGetCatalog,
   getPick as apiGetPick,
+  isAuthError,
+  isCallerAbortError,
+  isPoisonPillError,
+  isTransientNetworkError,
+  PoorNetworkError,
   syncFeedback as apiSyncFeedback,
+  type ApiRequestOptions,
   type PickQuery,
 } from "../lib/api";
 import { blendAmbientSuggestions, MAX_DECK_HISTORY } from "../lib/ambient";
@@ -23,6 +32,7 @@ import type {
   Tone,
   TopicCard,
 } from "../lib/types";
+import { BUNDLED_FALLBACK_CATALOG, isBundledFallbackRef } from "./fallbackCatalog";
 import { EMPTY_PERSONA, inferUserPersona } from "./persona";
 import {
   filterAmbientCards,
@@ -31,21 +41,27 @@ import {
   LIKE_COOLDOWN_MS,
   normalizeOpenerSignature,
   selectNextLocalCard,
+  type LocalDrawResult,
 } from "./scheduler";
 import {
+  containsNonEnglishScript,
   createStateStorage,
+  isEnglishTopicCard,
   loadPersistedState,
   MAX_AI_BANK,
   MAX_FEEDBACK_HISTORY,
+  sanitizeEnglishCard,
   savePersistedState,
 } from "./storage";
 import type {
   AiPromptContext,
   ChatBookStore,
+  ConnectivityState,
   DataSnapshot,
   DeckState,
   FeedbackKind,
   FeedbackRecord,
+  FlushPendingSyncOptions,
   IngestAmbientOptions,
   PendingFeedbackOp,
   StorageLike,
@@ -56,11 +72,16 @@ import type {
 
 const SESSION_MEMORY_CAP = 40;
 const SYNC_BATCH_SIZE = 100;
-const SYNC_RETRY_BASE_MS = 2_000;
-const SYNC_RETRY_MAX_MS = 30_000;
-const HYDRATE_RETRY_BASE_MS = 3_000;
-const HYDRATE_RETRY_MAX_MS = 30_000;
+const KEEPALIVE_MAX_ITEMS = 20;
+const KEEPALIVE_MAX_BYTES = 16 * 1024;
+const KEEPALIVE_DEDUPE_MS = 250;
 const LEGACY_EPOCH_ISO = "1970-01-01T00:00:00.000Z";
+
+export const DEFAULT_COLD_START_GRACE_MS = 250;
+export const DEFAULT_RECONNECT_BASE_MS = 3_000;
+export const DEFAULT_RECONNECT_MAX_MS = 60_000;
+export const DEFAULT_RECONNECT_JITTER = 1;
+export const DEFAULT_PROBE_DEBOUNCE_MS = 250;
 
 const TONE_DEPTHS: Record<Tone, Depth[]> = {
   fun: ["light"],
@@ -73,8 +94,14 @@ export interface CreateChatBookStoreDeps {
   getPick?: (query: PickQuery) => Promise<PickView>;
   syncFeedback?: (
     events: FeedbackSyncEvent[],
-    signal?: AbortSignal
+    options?: AbortSignal | ApiRequestOptions
   ) => Promise<SyncMarksResponse>;
+  fallbackCatalog?: readonly TopicCard[];
+  coldStartGraceMs?: number;
+  reconnectBaseMs?: number;
+  reconnectMaxMs?: number;
+  reconnectJitter?: number;
+  probeDebounceMs?: number;
   initialOnline?: boolean;
   now?: () => number;
   random?: () => number;
@@ -82,6 +109,14 @@ export interface CreateChatBookStoreDeps {
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (id: ReturnType<typeof setTimeout>) => void;
   attachWindowEvents?: boolean;
+}
+
+function sanitizePickView(view: PickView): PickView {
+  if (!view.card) return view;
+  if (!isEnglishTopicCard(view.card)) {
+    return { ...view, card: null };
+  }
+  return { ...view, card: sanitizeEnglishCard(view.card) };
 }
 
 function decorateCardWithFeedback(
@@ -108,7 +143,7 @@ function decorateCardWithFeedback(
 }
 
 function computePoolCount(
-  catalog: TopicCard[],
+  catalog: readonly TopicCard[],
   tone: Tone | null,
   feedback: Record<string, FeedbackRecord>
 ): number {
@@ -117,10 +152,46 @@ function computePoolCount(
     ? catalog.filter((card) => allowed.has(card.topic.depth))
     : catalog;
   if (tonePool.length === 0) return 0;
+  const lookup = [...catalog];
   const nonDisliked = tonePool.filter(
-    (card) => !isDislikedOrSimilar(card, feedback, catalog)
+    (card) => !isDislikedOrSimilar(card, feedback, lookup)
   );
   return nonDisliked.length > 0 ? nonDisliked.length : tonePool.length;
+}
+
+function toSyncEvent(op: PendingFeedbackOp): FeedbackSyncEvent {
+  return {
+    clientEventId: op.clientEventId,
+    ref: op.ref,
+    kind: op.kind,
+    at: op.at,
+    ...(op.opener !== undefined ? { opener: op.opener } : {}),
+    ...(op.sourceId !== undefined ? { sourceId: op.sourceId } : {}),
+    ...(op.sourceTitle !== undefined ? { sourceTitle: op.sourceTitle } : {}),
+    ...(op.depth !== undefined ? { depth: op.depth } : {}),
+    ...(op.tags !== undefined ? { tags: [...op.tags] } : {}),
+  };
+}
+
+function takeSyncBatch(
+  queue: PendingFeedbackOp[],
+  keepalive: boolean
+): PendingFeedbackOp[] {
+  if (!keepalive) {
+    return queue.slice(0, SYNC_BATCH_SIZE);
+  }
+  const batch: PendingFeedbackOp[] = [];
+  let estimatedBytes = 12; // '{"events":[]}'
+  for (const op of queue) {
+    if (batch.length >= KEEPALIVE_MAX_ITEMS) break;
+    const itemBytes = JSON.stringify(toSyncEvent(op)).length + 1;
+    if (batch.length > 0 && estimatedBytes + itemBytes > KEEPALIVE_MAX_BYTES) {
+      break;
+    }
+    batch.push(op);
+    estimatedBytes += itemBytes;
+  }
+  return batch;
 }
 
 function mergeServerMarks(
@@ -133,9 +204,9 @@ function mergeServerMarks(
 ): { feedback: Record<string, FeedbackRecord>; history: FeedbackRecord[] } {
   const merged: Record<string, FeedbackRecord> = {};
 
-  // Keep locally stored AI card feedback so transient AI refs are never lost.
+  // Keep locally stored AI & bundled starter card feedback so local-only refs are never lost.
   for (const [ref, record] of Object.entries(localFeedback)) {
-    if (ref.startsWith("ai:")) {
+    if (ref.startsWith("ai:") || isBundledFallbackRef(ref)) {
       merged[ref] = { ...record };
     }
   }
@@ -211,9 +282,17 @@ export function createChatBookStore(
   deps: CreateChatBookStoreDeps = {}
 ): ChatBookStore {
   const storage = createStateStorage(deps.storage);
-  const fetchCatalog = deps.getCatalog ?? apiGetCatalog;
-  const fetchPick = deps.getPick ?? apiGetPick;
-  const pushFeedback = deps.syncFeedback ?? apiSyncFeedback;
+  const fetchCatalog = deps.getCatalog ?? ((signal) => apiGetCatalog(signal));
+  const fetchPick = deps.getPick ?? ((query) => apiGetPick(query));
+  const pushFeedback =
+    deps.syncFeedback ?? ((events, options) => apiSyncFeedback(events, options));
+  const fallbackCatalog = deps.fallbackCatalog ?? BUNDLED_FALLBACK_CATALOG;
+  const coldStartGraceMs =
+    deps.coldStartGraceMs ?? DEFAULT_COLD_START_GRACE_MS;
+  const reconnectBaseMs = deps.reconnectBaseMs ?? DEFAULT_RECONNECT_BASE_MS;
+  const reconnectMaxMs = deps.reconnectMaxMs ?? DEFAULT_RECONNECT_MAX_MS;
+  const reconnectJitter = deps.reconnectJitter ?? DEFAULT_RECONNECT_JITTER;
+  const probeDebounceMs = deps.probeDebounceMs ?? DEFAULT_PROBE_DEBOUNCE_MS;
   const now = deps.now ?? (() => Date.now());
   const random = deps.random ?? (() => Math.random());
   const idFactory =
@@ -226,38 +305,135 @@ export function createChatBookStore(
     deps.attachWindowEvents ?? typeof window !== "undefined";
 
   const persisted = loadPersistedState(storage, new Date(now()).toISOString());
-  let online =
+  const initialOnline =
     deps.initialOnline ??
     (typeof navigator !== "undefined" && typeof navigator.onLine === "boolean"
       ? navigator.onLine
       : true);
+
+  let online = initialOnline;
+  let explicitOffline = !initialOnline;
+  let connectivity: ConnectivityState = initialOnline ? "online" : "degraded";
   let hydrated = persisted.catalog.length > 0;
+  let fallbackActive = false;
   let waiting = false;
   let error: string | null = null;
   let tone: Tone | null = persisted.lastTone;
   let sessionSeen: string[] = [];
   let deck: DeckState = { cards: [], at: -1, furthestAt: -1 };
+  let stagedLead: {
+    forRef: string | null;
+    tone: Tone | null;
+    result: LocalDrawResult;
+  } | null = null;
 
   const listeners = new Set<() => void>();
-  let retryTimer: ReturnType<typeof setTimeout> | null = null;
-  let retryAttempt = 0;
-  let hydrateRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  let hydrateRetryAttempt = 0;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnectAttempt = 0;
+  let probeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let coldStartGraceTimer: ReturnType<typeof setTimeout> | null = null;
+  let inFlightProbe: Promise<void> | null = null;
+  let activeProbeId = 0;
   let flushPromise: Promise<void> | null = null;
   let flushQueued = false;
+  let lastKeepaliveAt = 0;
+  let lastKeepaliveHeadId = "";
   let dealSeq = 0;
   let mutationSeq = 0;
+  let initCalled = false;
   const localTouches = new Map<
     string,
     { seq: number; record: FeedbackRecord | null }
   >();
   let destroyed = false;
 
+  function isBrowserOnline(): boolean {
+    if (explicitOffline) return false;
+    return typeof navigator === "undefined" || navigator.onLine !== false;
+  }
+
+  function isDocumentHidden(): boolean {
+    return typeof document !== "undefined" && Boolean(document.hidden);
+  }
+
+  function getEffectivePool(): TopicCard[] {
+    if (persisted.catalog.length > 0) return persisted.catalog;
+    if (fallbackActive && fallbackCatalog.length > 0) {
+      return fallbackCatalog.map((card) =>
+        decorateCardWithFeedback(card, persisted.feedback)
+      );
+    }
+    return [];
+  }
+
+  function computePeekCard(): TopicCard | null {
+    if (deck.cards.length === 0 || deck.at < 0) return null;
+    if (deck.at < deck.cards.length - 1) {
+      const nextInHistory = deck.cards[deck.at + 1]?.card ?? null;
+      return nextInHistory
+        ? decorateCardWithFeedback(nextInHistory, persisted.feedback)
+        : null;
+    }
+
+    const activePool = getEffectivePool();
+    if (activePool.length === 0 && persisted.aiBank.length === 0) {
+      return null;
+    }
+
+    const currentCard = deck.cards[deck.at]?.card ?? null;
+    const currentRef = currentCard?.ref ?? null;
+    const lookup = [...activePool, ...persisted.aiBank];
+
+    if (
+      stagedLead &&
+      stagedLead.forRef === currentRef &&
+      stagedLead.tone === tone &&
+      stagedLead.result.card &&
+      !isDislikedOrSimilar(stagedLead.result.card, persisted.feedback, lookup)
+    ) {
+      return decorateCardWithFeedback(
+        stagedLead.result.card,
+        persisted.feedback
+      );
+    }
+
+    const excludeRefs =
+      currentRef && !sessionSeen.includes(currentRef)
+        ? [currentRef, ...sessionSeen]
+        : sessionSeen;
+    const drawn = selectNextLocalCard(activePool, {
+      tone,
+      exclude: excludeRefs,
+      currentRef,
+      feedback: persisted.feedback,
+      cooldowns: persisted.likedCooldowns,
+      persona: persisted.persona,
+      drawCounter: persisted.drawCounter + 1,
+      nowMs: now(),
+      lastSourceId: currentCard?.sourceId,
+      aiBank: persisted.aiBank,
+      catalog: activePool,
+      random,
+    });
+
+    stagedLead = {
+      forRef: currentRef,
+      tone,
+      result: drawn,
+    };
+
+    return drawn.card
+      ? decorateCardWithFeedback(drawn.card, persisted.feedback)
+      : null;
+  }
+
   function buildSnapshot(): DataSnapshot {
     return {
       deck,
+      peekCard: computePeekCard(),
       tone,
       online,
+      connectivity,
       hydrated,
       waiting,
       error,
@@ -282,77 +458,218 @@ export function createChatBookStore(
     savePersistedState(storage, persisted);
   }
 
-  function clearRetry(): void {
-    if (retryTimer !== null) {
-      clearTimer(retryTimer);
-      retryTimer = null;
+  function clearGraceTimer(): void {
+    if (coldStartGraceTimer !== null) {
+      clearTimer(coldStartGraceTimer);
+      coldStartGraceTimer = null;
     }
   }
 
-  function clearHydrateRetry(): void {
-    if (hydrateRetryTimer !== null) {
-      clearTimer(hydrateRetryTimer);
-      hydrateRetryTimer = null;
+  function clearReconnectTimer(): void {
+    if (reconnectTimer !== null) {
+      clearTimer(reconnectTimer);
+      reconnectTimer = null;
     }
   }
 
-  function scheduleSyncRetry(): void {
-    clearRetry();
-    if (destroyed || !online || persisted.pendingSync.length === 0) return;
-    retryAttempt += 1;
-    const delay = Math.min(
-      SYNC_RETRY_MAX_MS,
-      SYNC_RETRY_BASE_MS * Math.pow(2, retryAttempt - 1)
+  function clearProbeDebounce(): void {
+    if (probeDebounceTimer !== null) {
+      clearTimer(probeDebounceTimer);
+      probeDebounceTimer = null;
+    }
+  }
+
+  function computeReconnectDelay(
+    attempt: number,
+    retryAfterMs?: number
+  ): number {
+    if (typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs)) {
+      const clamped = Math.min(
+        reconnectMaxMs,
+        Math.max(250, Math.round(retryAfterMs))
+      );
+      const extra =
+        reconnectJitter > 0 ? Math.floor(random() * 1_000) : 0;
+      return Math.min(reconnectMaxMs, clamped + extra);
+    }
+
+    const exp = Math.max(0, attempt - 1);
+    const capDelay = Math.min(
+      reconnectMaxMs,
+      reconnectBaseMs * Math.pow(2, exp)
     );
-    retryTimer = setTimer(() => {
-      retryTimer = null;
-      if (!destroyed && online && persisted.pendingSync.length > 0) {
-        void flushPendingSync().catch(() => undefined);
+    if (reconnectJitter <= 0) {
+      return capDelay;
+    }
+
+    // AWS Full-Jitter spread with a 20% / 200ms safety floor to prevent 0ms tight loops.
+    const clampedJitter = Math.min(1, Math.max(0, reconnectJitter));
+    const floor =
+      clampedJitter >= 1
+        ? Math.min(200, Math.floor(capDelay * 0.2))
+        : Math.max(0, Math.round(capDelay * (1 - clampedJitter)));
+    const span = Math.max(0, capDelay - floor);
+    return span > 0 ? floor + Math.floor(random() * (span + 1)) : capDelay;
+  }
+
+  function scheduleReconnect(retryAfterMs?: number): void {
+    if (
+      destroyed ||
+      connectivity === "auth_paused" ||
+      reconnectTimer !== null ||
+      inFlightProbe !== null
+    ) {
+      return;
+    }
+    if (!isBrowserOnline() || isDocumentHidden()) {
+      return;
+    }
+    reconnectAttempt += 1;
+    const delay = computeReconnectDelay(reconnectAttempt, retryAfterMs);
+    reconnectTimer = setTimer(() => {
+      reconnectTimer = null;
+      if (!destroyed && isBrowserOnline() && !isDocumentHidden()) {
+        void probeReconnect();
       }
     }, delay);
   }
 
-  function scheduleHydrateRetry(probeWhenOffline = false): void {
-    clearHydrateRetry();
-    if (destroyed || (!online && !probeWhenOffline)) return;
-    hydrateRetryAttempt += 1;
-    const delay = Math.min(
-      HYDRATE_RETRY_MAX_MS,
-      HYDRATE_RETRY_BASE_MS * Math.pow(2, hydrateRetryAttempt - 1)
-    );
-    hydrateRetryTimer = setTimer(() => {
-      hydrateRetryTimer = null;
-      if (!destroyed && (online || probeWhenOffline)) {
-        void init(probeWhenOffline);
+  let authPauseSeq = 0;
+
+  function markAuthPaused(): void {
+    if (destroyed) return;
+    authPauseSeq += 1;
+    clearReconnectTimer();
+    clearProbeDebounce();
+    const changed =
+      online || connectivity !== "auth_paused" || waiting || error !== null;
+    online = false;
+    connectivity = "auth_paused";
+    waiting = false;
+    error = null;
+    if (changed) emit();
+  }
+
+  function reportNetworkDegraded(retryAfterMs?: number): void {
+    if (destroyed) return;
+    if (connectivity === "auth_paused") return;
+    const changed =
+      online || connectivity !== "degraded" || waiting || error !== null;
+    online = false;
+    connectivity = "degraded";
+    waiting = false;
+    error = null;
+    scheduleReconnect(retryAfterMs);
+    if (changed) emit();
+  }
+
+  function scheduleDebouncedProbe(resetBackoff = true): void {
+    if (destroyed) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return;
+    }
+    explicitOffline = false;
+    if (
+      online &&
+      connectivity === "online" &&
+      hydrated &&
+      persisted.pendingSync.length === 0
+    ) {
+      return;
+    }
+    clearProbeDebounce();
+    clearReconnectTimer();
+    if (resetBackoff) {
+      reconnectAttempt = 0;
+    }
+    if (probeDebounceMs <= 0) {
+      void probeReconnect();
+      return;
+    }
+    probeDebounceTimer = setTimer(() => {
+      probeDebounceTimer = null;
+      if (!destroyed) {
+        void probeReconnect();
       }
-    }, delay);
+    }, probeDebounceMs);
+  }
+
+  function markServerOpenerCollisionsSeen(): void {
+    if (persisted.catalog.length === 0 || deck.cards.length === 0) return;
+    const builtinSigs = new Set<string>();
+    for (const entry of deck.cards) {
+      if (entry.card && isBundledFallbackRef(entry.card.ref)) {
+        const sig = normalizeOpenerSignature(entry.card.topic.opener);
+        if (sig) builtinSigs.add(sig);
+      }
+    }
+    if (builtinSigs.size === 0) return;
+    for (const card of persisted.catalog) {
+      const sig = normalizeOpenerSignature(card.topic.opener);
+      if (sig && builtinSigs.has(sig) && !sessionSeen.includes(card.ref)) {
+        sessionSeen = [card.ref, ...sessionSeen].slice(0, SESSION_MEMORY_CAP);
+      }
+    }
   }
 
   function dealLocalIntoDeck(activeTone: Tone | null, restart: boolean): boolean {
-    if (persisted.catalog.length === 0 && persisted.aiBank.length === 0) {
+    if (
+      persisted.catalog.length === 0 &&
+      persisted.aiBank.length === 0 &&
+      fallbackCatalog.length > 0
+    ) {
+      fallbackActive = true;
+    }
+
+    const activePool = getEffectivePool();
+    if (activePool.length === 0 && persisted.aiBank.length === 0) {
       return false;
     }
 
-    if (restart) sessionSeen = [];
+    if (restart) {
+      sessionSeen = [];
+      stagedLead = null;
+    }
 
     const currentView = deck.at >= 0 ? deck.cards[deck.at] : null;
+    const currentRef = currentView?.card?.ref ?? null;
     const lastSourceId = currentView?.card?.sourceId;
 
     persisted.drawCounter += 1;
 
-    const drawn = selectNextLocalCard(persisted.catalog, {
-      tone: activeTone,
-      exclude: sessionSeen,
-      feedback: persisted.feedback,
-      cooldowns: persisted.likedCooldowns,
-      persona: persisted.persona,
-      drawCounter: persisted.drawCounter,
-      nowMs: now(),
-      lastSourceId,
-      aiBank: persisted.aiBank,
-      catalog: persisted.catalog,
-      random,
-    });
+    const lookup = [...activePool, ...persisted.aiBank];
+    let drawn: LocalDrawResult;
+    if (
+      !restart &&
+      stagedLead &&
+      stagedLead.tone === activeTone &&
+      stagedLead.forRef === currentRef &&
+      stagedLead.result.card &&
+      !isDislikedOrSimilar(stagedLead.result.card, persisted.feedback, lookup)
+    ) {
+      drawn = stagedLead.result;
+      stagedLead = null;
+    } else {
+      stagedLead = null;
+      const excludeRefs =
+        currentRef && !sessionSeen.includes(currentRef)
+          ? [currentRef, ...sessionSeen]
+          : sessionSeen;
+      drawn = selectNextLocalCard(activePool, {
+        tone: activeTone,
+        exclude: excludeRefs,
+        currentRef,
+        feedback: persisted.feedback,
+        cooldowns: persisted.likedCooldowns,
+        persona: persisted.persona,
+        drawCounter: persisted.drawCounter,
+        nowMs: now(),
+        lastSourceId,
+        aiBank: persisted.aiBank,
+        catalog: activePool,
+        random,
+      });
+    }
 
     const decoratedCard = drawn.card
       ? decorateCardWithFeedback(drawn.card, persisted.feedback)
@@ -395,15 +712,65 @@ export function createChatBookStore(
     return true;
   }
 
+  function dealFromFallbackIfEmpty(): boolean {
+    if (deck.cards.length > 0 || fallbackCatalog.length === 0) return false;
+    fallbackActive = true;
+    const dealt = dealLocalIntoDeck(tone, true);
+    if (dealt) {
+      waiting = false;
+      error = null;
+      emit();
+    }
+    return dealt;
+  }
+
+  function purgeNonEnglishFromDeck(): void {
+    const prevActiveRef = deck.at >= 0 ? deck.cards[deck.at]?.card?.ref : null;
+    let removedBeforeOrAt = 0;
+    let activeRemoved = false;
+
+    const cleaned: PickView[] = [];
+    for (let i = 0; i < deck.cards.length; i += 1) {
+      const entry = deck.cards[i]!;
+      if (!entry.card || isEnglishTopicCard(entry.card)) {
+        cleaned.push(
+          entry.card ? { ...entry, card: sanitizeEnglishCard(entry.card) } : entry
+        );
+        continue;
+      }
+      if (i <= deck.at) removedBeforeOrAt += 1;
+      if (entry.card.ref === prevActiveRef) activeRemoved = true;
+    }
+
+    if (cleaned.length === deck.cards.length) {
+      deck = { ...deck, cards: cleaned };
+      return;
+    }
+    stagedLead = null;
+    deck = {
+      cards: cleaned,
+      at: Math.max(-1, deck.at - removedBeforeOrAt),
+      furthestAt: Math.min(
+        cleaned.length - 1,
+        Math.max(-1, deck.furthestAt - removedBeforeOrAt)
+      ),
+    };
+    if (activeRemoved || deck.cards.length === 0 || deck.at < 0) {
+      dealLocalIntoDeck(tone, cleaned.length === 0);
+    }
+  }
+
   function patchAllCards(): void {
-    persisted.catalog = persisted.catalog.map((c) =>
-      decorateCardWithFeedback(c, persisted.feedback)
-    );
-    persisted.aiBank = persisted.aiBank.map((c) =>
-      decorateCardWithFeedback(c, persisted.feedback)
-    );
+    persisted.catalog = persisted.catalog
+      .filter(isEnglishTopicCard)
+      .map((c) => decorateCardWithFeedback(sanitizeEnglishCard(c), persisted.feedback));
+    persisted.aiBank = persisted.aiBank
+      .filter(isEnglishTopicCard)
+      .map((c) => decorateCardWithFeedback(sanitizeEnglishCard(c), persisted.feedback));
+    purgeNonEnglishFromDeck();
+    const activePool = getEffectivePool();
     const updatedPool = computePoolCount(
-      persisted.catalog,
+      activePool,
       tone,
       persisted.feedback
     );
@@ -419,8 +786,7 @@ export function createChatBookStore(
         return {
           ...entry,
           card: patched,
-          pool:
-            !isAi && persisted.catalog.length > 0 ? updatedPool : entry.pool,
+          pool: !isAi && activePool.length > 0 ? updatedPool : entry.pool,
         };
       }),
     };
@@ -429,40 +795,272 @@ export function createChatBookStore(
   function recomputePersona(): void {
     persisted.persona = inferUserPersona(
       persisted.feedbackHistory,
-      [...persisted.catalog, ...persisted.aiBank],
+      [...persisted.catalog, ...persisted.aiBank, ...fallbackCatalog],
       new Date(now()).toISOString()
     );
   }
 
-  // Synchronously deal initial card from persisted snapshot when available so
-  // offline page reloads render a topic immediately with zero network wait.
+  function applyHydratedCatalog(
+    catalogRes: CatalogResponse,
+    fetchStartSeq: number,
+    fetchStartAuthSeq: number
+  ): void {
+    clearGraceTimer();
+    const merged = mergeServerMarks(
+      persisted.feedback,
+      persisted.feedbackHistory,
+      persisted.pendingSync,
+      catalogRes.marks,
+      localTouches,
+      fetchStartSeq
+    );
+    persisted.feedback = merged.feedback;
+    persisted.feedbackHistory = merged.history;
+    persisted.catalog = catalogRes.cards
+      .filter(isEnglishTopicCard)
+      .map((card) =>
+        decorateCardWithFeedback(sanitizeEnglishCard(card), persisted.feedback)
+      );
+
+    if (persisted.catalog.length > 0) {
+      fallbackActive = false;
+    }
+
+    // Invalidate pre-staged next card so upcoming draws immediately pull from
+    // the freshly hydrated server catalog without disturbing the active card.
+    stagedLead = null;
+
+    // Hydrate recent server `liked` timestamps into `likedCooldowns` so
+    // cross-device / post-reload likes honor LIKE_COOLDOWN_MS.
+    const nowMs = now();
+    const byRef = new Map(persisted.catalog.map((c) => [c.ref, c]));
+    for (const [ref, likedIso] of Object.entries(catalogRes.marks.liked)) {
+      if (persisted.feedback[ref]?.kind !== "like") {
+        delete persisted.likedCooldowns[ref];
+        continue;
+      }
+      if (likedIso === LEGACY_EPOCH_ISO) continue;
+      const likedMs = Date.parse(likedIso);
+      if (
+        Number.isFinite(likedMs) &&
+        nowMs - likedMs >= 0 &&
+        nowMs - likedMs < LIKE_COOLDOWN_MS &&
+        !persisted.likedCooldowns[ref]
+      ) {
+        const rawOpener =
+          persisted.feedback[ref]?.opener ?? byRef.get(ref)?.topic.opener;
+        const cleanOpener =
+          rawOpener && !containsNonEnglishScript(rawOpener)
+            ? rawOpener
+            : byRef.get(ref)?.topic.opener;
+        persisted.likedCooldowns[ref] = {
+          ref,
+          likedAt: likedMs,
+          drawCountAtLike: persisted.drawCounter,
+          ...(cleanOpener && !containsNonEnglishScript(cleanOpener)
+            ? { opener: cleanOpener }
+            : {}),
+        };
+      }
+    }
+
+    markServerOpenerCollisionsSeen();
+    recomputePersona();
+    hydrated = true;
+    const pausedWhileInFlight =
+      fetchStartAuthSeq !== authPauseSeq || connectivity === "auth_paused";
+    if (!pausedWhileInFlight) {
+      reconnectAttempt = 0;
+      clearReconnectTimer();
+      clearProbeDebounce();
+      explicitOffline = false;
+      online = true;
+      connectivity = "online";
+    }
+    waiting = false;
+    error = null;
+
+    if (deck.cards.length === 0) {
+      if (
+        persisted.catalog.length > 0 ||
+        persisted.aiBank.length > 0 ||
+        fallbackCatalog.length > 0
+      ) {
+        dealLocalIntoDeck(tone, true);
+      } else {
+        deck = {
+          cards: [
+            {
+              card: null,
+              pool: 0,
+              wrapped: false,
+              scope: { tone: tone ?? undefined },
+            },
+          ],
+          at: 0,
+          furthestAt: 0,
+        };
+      }
+    } else {
+      patchAllCards();
+    }
+
+    persist();
+    emit();
+
+    if (!pausedWhileInFlight && persisted.pendingSync.length > 0) {
+      void flushPendingSync().catch(() => undefined);
+    }
+  }
+
+  // Synchronously deal initial card from persisted snapshot on warm devices, OR
+  // from the bundled English starter deck on cold offline boots (0ms, zero blank screen!).
   if (persisted.catalog.length > 0 || persisted.aiBank.length > 0) {
+    recomputePersona();
+    dealLocalIntoDeck(tone, true);
+    snapshot = buildSnapshot();
+  } else if (!online && fallbackCatalog.length > 0) {
+    fallbackActive = true;
     recomputePersona();
     dealLocalIntoDeck(tone, true);
     snapshot = buildSnapshot();
   }
 
-  const onWindowOnline = () => {
-    setOnline(true);
+  function triggerKeepaliveFlushOnHide(): void {
+    if (
+      destroyed ||
+      explicitOffline ||
+      connectivity === "auth_paused" ||
+      !isBrowserOnline() ||
+      persisted.pendingSync.length === 0
+    ) {
+      return;
+    }
+    const headId = persisted.pendingSync[0]?.clientEventId ?? "";
+    const ts = now();
+    if (
+      headId === lastKeepaliveHeadId &&
+      ts - lastKeepaliveAt < KEEPALIVE_DEDUPE_MS
+    ) {
+      return;
+    }
+    lastKeepaliveAt = ts;
+    lastKeepaliveHeadId = headId;
+    void flushPendingSync({ keepalive: true }).catch(() => undefined);
+  }
+
+  const onWindowOnline = (): void => {
+    scheduleDebouncedProbe(true);
   };
-  const onWindowOffline = () => {
+  const onWindowOffline = (): void => {
     setOnline(false);
   };
+  const onVisibilityChange = (): void => {
+    if (isDocumentHidden()) {
+      clearReconnectTimer();
+      triggerKeepaliveFlushOnHide();
+      return;
+    }
+    scheduleDebouncedProbe(true);
+  };
+  const onPageShow = (): void => {
+    scheduleDebouncedProbe(true);
+  };
+  const onPageHide = (): void => {
+    clearReconnectTimer();
+    triggerKeepaliveFlushOnHide();
+  };
+  const onConnectionChange = (): void => {
+    if (!isDocumentHidden()) {
+      scheduleDebouncedProbe(true);
+    }
+  };
 
+  type NavigatorWithConnection = Navigator & { connection?: EventTarget };
   let windowAttached = false;
+  let attachedConnection: EventTarget | null = null;
+
   function ensureWindowListeners(): void {
     if (!attachWindow || windowAttached || typeof window === "undefined") return;
     window.addEventListener("online", onWindowOnline);
     window.addEventListener("offline", onWindowOffline);
+    window.addEventListener("pageshow", onPageShow);
+    window.addEventListener("pagehide", onPageHide);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    if (typeof navigator !== "undefined" && "connection" in navigator) {
+      const conn = (navigator as NavigatorWithConnection).connection;
+      if (conn && typeof conn.addEventListener === "function") {
+        conn.addEventListener("change", onConnectionChange);
+        attachedConnection = conn;
+      }
+    }
     windowAttached = true;
   }
 
-  async function init(forceProbe = false): Promise<void> {
-    if (destroyed) return;
-    ensureWindowListeners();
-    clearHydrateRetry();
+  function probeReconnect(): Promise<void> {
+    if (destroyed) return Promise.resolve();
+    if (inFlightProbe) return inFlightProbe;
 
-    if (!online && !forceProbe) {
+    clearReconnectTimer();
+    clearProbeDebounce();
+
+    const wasOnline = online && connectivity === "online";
+    if (!wasOnline) {
+      connectivity = "probing";
+      online = false;
+      emit();
+    }
+
+    const fetchStartSeq = mutationSeq;
+    const fetchStartAuthSeq = authPauseSeq;
+    const probeId = (activeProbeId += 1);
+    const probe = (async () => {
+      try {
+        const catalogRes = await fetchCatalog();
+        if (activeProbeId === probeId) {
+          inFlightProbe = null;
+        }
+        if (destroyed) return;
+        applyHydratedCatalog(catalogRes, fetchStartSeq, fetchStartAuthSeq);
+      } catch (err) {
+        if (activeProbeId === probeId) {
+          inFlightProbe = null;
+        }
+        if (destroyed || isCallerAbortError(err)) return;
+        if (isAuthError(err)) {
+          markAuthPaused();
+          return;
+        }
+        const retryAfterMs =
+          err instanceof PoorNetworkError ? err.retryAfterMs : undefined;
+        if (isTransientNetworkError(err)) {
+          online = false;
+          connectivity = "degraded";
+          waiting = false;
+          error = null;
+          scheduleReconnect(retryAfterMs);
+          emit();
+        }
+      } finally {
+        if (activeProbeId === probeId) {
+          inFlightProbe = null;
+        }
+      }
+    })();
+
+    inFlightProbe = probe;
+    return probe;
+  }
+
+  async function init(): Promise<void> {
+    if (destroyed) return;
+    initCalled = true;
+    ensureWindowListeners();
+    clearReconnectTimer();
+
+    if (!online && explicitOffline) {
       if (deck.cards.length === 0) {
         dealLocalIntoDeck(tone, true);
       }
@@ -474,163 +1072,144 @@ export function createChatBookStore(
 
     const coldStart = deck.cards.length === 0;
     if (coldStart) {
-      waiting = true;
-      error = null;
-      emit();
+      if (fallbackCatalog.length > 0 && coldStartGraceMs <= 0) {
+        dealFromFallbackIfEmpty();
+      } else {
+        waiting = true;
+        error = null;
+        emit();
+        if (fallbackCatalog.length > 0) {
+          clearGraceTimer();
+          coldStartGraceTimer = setTimer(() => {
+            coldStartGraceTimer = null;
+            if (!destroyed) {
+              dealFromFallbackIfEmpty();
+            }
+          }, coldStartGraceMs);
+        }
+      }
+    }
+
+    if (inFlightProbe) {
+      await inFlightProbe;
+      return;
     }
 
     const fetchStartSeq = mutationSeq;
-
-    try {
-      const catalogRes = await fetchCatalog();
-      if (destroyed) return;
-
-      const merged = mergeServerMarks(
-        persisted.feedback,
-        persisted.feedbackHistory,
-        persisted.pendingSync,
-        catalogRes.marks,
-        localTouches,
-        fetchStartSeq
-      );
-      persisted.feedback = merged.feedback;
-      persisted.feedbackHistory = merged.history;
-      persisted.catalog = catalogRes.cards.map((card) =>
-        decorateCardWithFeedback(card, persisted.feedback)
-      );
-
-      // Hydrate recent server `liked` timestamps into `likedCooldowns` so
-      // cross-device / post-reload likes honor LIKE_COOLDOWN_MS.
-      const nowMs = now();
-      const byRef = new Map(persisted.catalog.map((c) => [c.ref, c]));
-      for (const [ref, likedIso] of Object.entries(catalogRes.marks.liked)) {
-        if (persisted.feedback[ref]?.kind !== "like") {
-          delete persisted.likedCooldowns[ref];
-          continue;
-        }
-        if (likedIso === LEGACY_EPOCH_ISO) continue;
-        const likedMs = Date.parse(likedIso);
-        if (
-          Number.isFinite(likedMs) &&
-          nowMs - likedMs >= 0 &&
-          nowMs - likedMs < LIKE_COOLDOWN_MS &&
-          !persisted.likedCooldowns[ref]
-        ) {
-          persisted.likedCooldowns[ref] = {
-            ref,
-            likedAt: likedMs,
-            drawCountAtLike: persisted.drawCounter,
-            opener:
-              persisted.feedback[ref]?.opener ?? byRef.get(ref)?.topic.opener,
-          };
-        }
-      }
-
-      recomputePersona();
-      hydrated = true;
-      hydrateRetryAttempt = 0;
-      online = true;
-      waiting = false;
-      error = null;
-
-      if (deck.cards.length === 0) {
-        if (persisted.catalog.length > 0 || persisted.aiBank.length > 0) {
-          dealLocalIntoDeck(tone, true);
-        } else {
-          deck = {
-            cards: [
-              {
-                card: null,
-                pool: 0,
-                wrapped: false,
-                scope: { tone: tone ?? undefined },
-              },
-            ],
-            at: 0,
-            furthestAt: 0,
-          };
-        }
-      } else {
-        patchAllCards();
-      }
-
-      persist();
-      emit();
-
-      if (persisted.pendingSync.length > 0) {
-        void flushPendingSync().catch(() => undefined);
-      }
-    } catch (catErr) {
-      if (destroyed) return;
-
-      const navOffline =
-        deps.initialOnline === false ||
-        (typeof navigator !== "undefined" && navigator.onLine === false);
-      const isNetworkFailure = catErr instanceof TypeError;
-
-      // Never wipe cached catalog or displayed deck on network/server failure!
-      if (
-        persisted.catalog.length > 0 ||
-        persisted.aiBank.length > 0 ||
-        deck.cards.length > 0
-      ) {
-        if (navOffline || isNetworkFailure) {
-          online = false;
-          // If the OS still reports navigator.onLine !== false (e.g. dead train Wi-Fi
-          // or offline SW reload), probe gently on backoff so connectivity self-heals.
-          if (!navOffline) {
-            scheduleHydrateRetry(true);
-          }
-        } else {
-          // Browser is still online (transient 503/502/timeout): keep online=true
-          // so AmbientController and pendingSync aren't wedged, and retry hydration.
-          scheduleHydrateRetry();
-          if (persisted.pendingSync.length > 0) {
-            void flushPendingSync().catch(() => undefined);
-          }
-        }
-        waiting = false;
-        error = null;
-        emit();
-        return;
-      }
-
-      // Brand-new cold cache fallback to `/api/pick`.
+    const fetchStartAuthSeq = authPauseSeq;
+    const probeId = (activeProbeId += 1);
+    const runInitFetch = (async () => {
       try {
-        const view = await fetchPick({
-          tone: tone ?? undefined,
-          exclude: sessionSeen,
-        });
-        if (destroyed) return;
-        if (view.card) {
-          sessionSeen = [view.card.ref];
+        const catalogRes = await fetchCatalog();
+        if (activeProbeId === probeId) {
+          inFlightProbe = null;
         }
-        deck = { cards: [view], at: 0, furthestAt: 0 };
-        waiting = false;
-        error = null;
-        emit();
-      } catch (pickErr) {
         if (destroyed) return;
-        waiting = false;
-        if (navOffline) {
-          online = false;
+        applyHydratedCatalog(catalogRes, fetchStartSeq, fetchStartAuthSeq);
+      } catch (catErr) {
+        if (activeProbeId === probeId) {
+          inFlightProbe = null;
+        }
+        if (destroyed) return;
+        clearGraceTimer();
+
+        if (isCallerAbortError(catErr)) {
+          waiting = false;
+          emit();
+          return;
+        }
+
+        if (isAuthError(catErr)) {
+          dealFromFallbackIfEmpty();
+          markAuthPaused();
+          return;
+        }
+
+        const navOffline =
+          deps.initialOnline === false ||
+          (typeof navigator !== "undefined" && navigator.onLine === false);
+        const transient = isTransientNetworkError(catErr);
+
+        // If we already have any persisted, AI, active, or bundled fallback cards,
+        // NEVER wipe the screen or show an error — deal bundled starter card if cold
+        // and silently activate background auto-reconnect!
+        if (
+          persisted.catalog.length > 0 ||
+          persisted.aiBank.length > 0 ||
+          deck.cards.length > 0 ||
+          fallbackCatalog.length > 0
+        ) {
+          if (deck.cards.length === 0 && fallbackCatalog.length > 0) {
+            fallbackActive = true;
+            dealLocalIntoDeck(tone, true);
+          }
+          waiting = false;
           error = null;
-        } else {
-          error =
-            pickErr instanceof Error
-              ? pickErr.message
-              : catErr instanceof Error
-                ? catErr.message
-                : "Could not load topics.";
+          if (navOffline) {
+            explicitOffline = true;
+            online = false;
+            connectivity = "degraded";
+            emit();
+          } else if (transient) {
+            const retryAfterMs =
+              catErr instanceof PoorNetworkError
+                ? catErr.retryAfterMs
+                : undefined;
+            reportNetworkDegraded(retryAfterMs);
+            emit();
+          } else {
+            emit();
+          }
+          return;
         }
-        emit();
+
+        // Legacy cold-cache fallback to `/api/pick` when `fallbackCatalog` is
+        // explicitly empty (`fallbackCatalog: []` in unit tests).
+        try {
+          const rawView = await fetchPick({
+            tone: tone ?? undefined,
+            exclude: sessionSeen,
+          });
+          if (destroyed) return;
+          const view = sanitizePickView(rawView);
+          if (view.card) {
+            sessionSeen = [view.card.ref];
+          }
+          deck = { cards: [view], at: 0, furthestAt: 0 };
+          waiting = false;
+          error = null;
+          emit();
+        } catch (pickErr) {
+          if (destroyed) return;
+          waiting = false;
+          if (navOffline || isTransientNetworkError(pickErr)) {
+            if (navOffline) explicitOffline = true;
+            reportNetworkDegraded();
+          } else {
+            error =
+              pickErr instanceof Error
+                ? pickErr.message
+                : catErr instanceof Error
+                  ? catErr.message
+                  : "Could not load topics.";
+          }
+          emit();
+        }
+      } finally {
+        if (activeProbeId === probeId) {
+          inFlightProbe = null;
+        }
       }
-    }
+    })();
+
+    inFlightProbe = runInitFetch;
+    await runInitFetch;
   }
 
   async function drawNext(toneOverride?: Tone | null): Promise<void> {
     const activeTone = toneOverride === undefined ? tone : toneOverride;
     if (dealLocalIntoDeck(activeTone, false)) {
+      waiting = false;
       error = null;
       persist();
       emit();
@@ -638,6 +1217,7 @@ export function createChatBookStore(
     }
 
     if (!online) {
+      waiting = false;
       emit();
       return;
     }
@@ -648,11 +1228,12 @@ export function createChatBookStore(
     emit();
 
     try {
-      const next = await fetchPick({
+      const rawNext = await fetchPick({
         tone: activeTone ?? undefined,
         exclude: sessionSeen,
       });
       if (destroyed || seq !== dealSeq) return;
+      const next = sanitizePickView(rawNext);
       if (next.card) {
         sessionSeen = next.wrapped
           ? [next.card.ref]
@@ -667,7 +1248,11 @@ export function createChatBookStore(
       error = null;
     } catch (err) {
       if (destroyed || seq !== dealSeq) return;
-      if (deck.cards.length === 0) {
+      if (isAuthError(err)) {
+        markAuthPaused();
+      } else if (isTransientNetworkError(err)) {
+        reportNetworkDegraded();
+      } else if (deck.cards.length === 0) {
         error = err instanceof Error ? err.message : "Could not load topic.";
       }
     } finally {
@@ -708,6 +1293,7 @@ export function createChatBookStore(
     tone = nextTone;
     persisted.lastTone = nextTone;
     sessionSeen = [];
+    stagedLead = null;
     error = null;
 
     if (dealLocalIntoDeck(nextTone, true)) {
@@ -728,13 +1314,20 @@ export function createChatBookStore(
     waiting = true;
     emit();
     try {
-      const next = await fetchPick({ tone: nextTone ?? undefined });
+      const rawNext = await fetchPick({ tone: nextTone ?? undefined });
       if (destroyed || seq !== dealSeq) return;
+      const next = sanitizePickView(rawNext);
       if (next.card) sessionSeen = [next.card.ref];
       deck = { cards: [next], at: 0, furthestAt: 0 };
     } catch (err) {
       if (destroyed || seq !== dealSeq) return;
-      error = err instanceof Error ? err.message : "Could not load topics.";
+      if (isAuthError(err)) {
+        markAuthPaused();
+      } else if (isTransientNetworkError(err)) {
+        reportNetworkDegraded();
+      } else {
+        error = err instanceof Error ? err.message : "Could not load topics.";
+      }
     } finally {
       if (!destroyed && seq === dealSeq) {
         waiting = false;
@@ -817,26 +1410,30 @@ export function createChatBookStore(
       }
     }
 
-    const op: PendingFeedbackOp = {
-      clientEventId: idFactory(),
-      ref: card.ref,
-      kind: actionKind,
-      at: atIso,
-      opener: card.topic.opener,
-      sourceId: card.sourceId,
-      sourceTitle: card.sourceTitle,
-      depth: card.topic.depth,
-      ...(card.topic.tags ? { tags: [...card.topic.tags] } : {}),
-      enqueuedAt: nowMs,
-    };
-    persisted.pendingSync.push(op);
+    // `builtin:*` starter cards are local-only (server `isValidRef` accepts
+    // strictly `pack:*` and `ai:*`), so never pollute `pendingSync`.
+    if (!isBundledFallbackRef(card.ref)) {
+      const op: PendingFeedbackOp = {
+        clientEventId: idFactory(),
+        ref: card.ref,
+        kind: actionKind,
+        at: atIso,
+        opener: card.topic.opener,
+        sourceId: card.sourceId,
+        sourceTitle: card.sourceTitle,
+        depth: card.topic.depth,
+        ...(card.topic.tags ? { tags: [...card.topic.tags] } : {}),
+        enqueuedAt: nowMs,
+      };
+      persisted.pendingSync.push(op);
+    }
 
     recomputePersona();
     patchAllCards();
     persist();
     emit();
 
-    if (online) {
+    if (online && connectivity === "online" && persisted.pendingSync.length > 0) {
       void flushPendingSync().catch(() => undefined);
     }
 
@@ -860,25 +1457,28 @@ export function createChatBookStore(
 
     for (const ref of activeRefs) {
       localTouches.set(ref, { seq: touchSeq, record: null });
-      persisted.pendingSync.push({
-        clientEventId: idFactory(),
-        ref,
-        kind: "clear",
-        at: atIso,
-        enqueuedAt: nowMs,
-      });
+      if (!isBundledFallbackRef(ref)) {
+        persisted.pendingSync.push({
+          clientEventId: idFactory(),
+          ref,
+          kind: "clear",
+          at: atIso,
+          enqueuedAt: nowMs,
+        });
+      }
     }
 
     persisted.feedback = {};
     persisted.feedbackHistory = [];
     persisted.likedCooldowns = {};
     persisted.persona = { ...EMPTY_PERSONA, updatedAt: atIso };
+    stagedLead = null;
 
     patchAllCards();
     persist();
     emit();
 
-    if (online && persisted.pendingSync.length > 0) {
+    if (online && connectivity === "online" && persisted.pendingSync.length > 0) {
       void flushPendingSync().catch(() => undefined);
     }
   }
@@ -891,13 +1491,21 @@ export function createChatBookStore(
       return { addedCount: 0, advanced: false };
     }
 
+    const englishCards = result.cards
+      .filter(isEnglishTopicCard)
+      .map(sanitizeEnglishCard);
+    if (englishCards.length === 0) {
+      return { addedCount: 0, advanced: false };
+    }
+
+    const activePool = getEffectivePool();
     const filtered = filterAmbientCards(
-      result.cards,
+      englishCards,
       persisted.feedback,
       persisted.likedCooldowns,
       persisted.drawCounter,
       now(),
-      persisted.catalog
+      [...activePool, ...fallbackCatalog]
     );
     if (filtered.length === 0) {
       return { addedCount: 0, advanced: false };
@@ -918,7 +1526,7 @@ export function createChatBookStore(
     }
 
     const poolFallback = computePoolCount(
-      persisted.catalog,
+      activePool,
       tone,
       persisted.feedback
     );
@@ -930,12 +1538,21 @@ export function createChatBookStore(
       maxHistory: opts.maxHistory ?? MAX_DECK_HISTORY,
     });
 
+    stagedLead = null;
     if (blended.addedCount === 0) {
       persist();
       return { addedCount: 0, advanced: false };
     }
 
     deck = blended.deck;
+    const activeRef =
+      deck.at >= 0 ? (deck.cards[deck.at]?.card?.ref ?? null) : null;
+    if (activeRef) {
+      sessionSeen = [
+        activeRef,
+        ...sessionSeen.filter((ref) => ref !== activeRef),
+      ].slice(0, SESSION_MEMORY_CAP);
+    }
     persist();
     emit();
     return { addedCount: blended.addedCount, advanced: blended.advanced };
@@ -944,7 +1561,12 @@ export function createChatBookStore(
   function getAiContext(): AiPromptContext {
     const recentOpeners = deck.cards
       .map((entry) => entry.card?.topic.opener)
-      .filter((op): op is string => Boolean(op))
+      .filter(
+        (op): op is string =>
+          typeof op === "string" &&
+          op.length > 0 &&
+          !containsNonEnglishScript(op)
+      )
       .slice(-10);
 
     const dislikedOpeners = persisted.feedbackHistory
@@ -952,7 +1574,8 @@ export function createChatBookStore(
         (entry) =>
           entry.kind === "dislike" &&
           persisted.feedback[entry.ref]?.kind === "dislike" &&
-          Boolean(entry.opener)
+          Boolean(entry.opener) &&
+          !containsNonEnglishScript(entry.opener as string)
       )
       .map((entry) => entry.opener as string)
       .slice(-10);
@@ -962,6 +1585,7 @@ export function createChatBookStore(
     for (const entry of Object.values(persisted.likedCooldowns)) {
       if (
         entry.opener &&
+        !containsNonEnglishScript(entry.opener) &&
         isLikedInCooldown(
           entry.ref,
           persisted.likedCooldowns,
@@ -973,47 +1597,239 @@ export function createChatBookStore(
       }
     }
 
+    const rawHint = persisted.persona.promptHint;
+    let cleanPersona: AiPromptContext["userPersona"];
+    if (rawHint) {
+      const cleanSummary =
+        rawHint.summary && !containsNonEnglishScript(rawHint.summary)
+          ? rawHint.summary
+          : undefined;
+      const cleanPreferredThemes = rawHint.preferredThemes?.filter(
+        (s) => !containsNonEnglishScript(s)
+      );
+      const cleanAvoidedThemes = rawHint.avoidedThemes?.filter(
+        (s) => !containsNonEnglishScript(s)
+      );
+      const cleanStyleTags = rawHint.styleTags?.filter(
+        (s) => !containsNonEnglishScript(s)
+      );
+      const cleanAvoidedStyles = rawHint.avoidedStyles?.filter(
+        (s) => !containsNonEnglishScript(s)
+      );
+      const candidate = {
+        ...(cleanSummary ? { summary: cleanSummary } : {}),
+        ...(rawHint.preferredDepths && rawHint.preferredDepths.length > 0
+          ? { preferredDepths: rawHint.preferredDepths }
+          : {}),
+        ...(cleanPreferredThemes && cleanPreferredThemes.length > 0
+          ? { preferredThemes: cleanPreferredThemes }
+          : {}),
+        ...(cleanAvoidedThemes && cleanAvoidedThemes.length > 0
+          ? { avoidedThemes: cleanAvoidedThemes }
+          : {}),
+        ...(cleanStyleTags && cleanStyleTags.length > 0
+          ? { styleTags: cleanStyleTags }
+          : {}),
+        ...(cleanAvoidedStyles && cleanAvoidedStyles.length > 0
+          ? { avoidedStyles: cleanAvoidedStyles }
+          : {}),
+      };
+      if (Object.keys(candidate).length > 0) {
+        cleanPersona = candidate;
+      }
+    }
+
     return {
       recentOpeners,
       dislikedOpeners,
       cooldownOpeners: cooldownOpeners.slice(-8),
-      userPersona: persisted.persona.promptHint,
+      userPersona: cleanPersona,
     };
   }
 
-  async function flushPendingSync(): Promise<void> {
-    if (destroyed || !online || persisted.pendingSync.length === 0) return;
+  async function flushPendingSync(
+    opts: FlushPendingSyncOptions = {}
+  ): Promise<void> {
+    const useKeepalive = Boolean(opts.keepalive);
+    if (
+      destroyed ||
+      explicitOffline ||
+      connectivity === "auth_paused" ||
+      persisted.pendingSync.length === 0
+    ) {
+      return;
+    }
+
+    // Standalone pagehide / visibilitychange(hidden) keepalive fast-path:
+    // never defer behind a slow in-flight non-keepalive fetch that iOS Safari
+    // may terminate on lock, and never run multi-request 4xx loops during hide.
+    if (useKeepalive) {
+      if (!isBrowserOnline()) return;
+      const hadBuiltin = persisted.pendingSync.some((op) =>
+        isBundledFallbackRef(op.ref)
+      );
+      if (hadBuiltin) {
+        persisted.pendingSync = persisted.pendingSync.filter(
+          (op) => !isBundledFallbackRef(op.ref)
+        );
+        persist();
+        emit();
+        if (persisted.pendingSync.length === 0) return;
+      }
+      const batch = takeSyncBatch(persisted.pendingSync, true);
+      if (batch.length === 0) return;
+      const sentIds = new Set(batch.map((op) => op.clientEventId));
+      const payload: FeedbackSyncEvent[] = batch.map(toSyncEvent);
+      const startAuthSeq = authPauseSeq;
+      try {
+        await pushFeedback(payload, { keepalive: true });
+        if (destroyed) return;
+        persisted.pendingSync = persisted.pendingSync.filter(
+          (op) => !sentIds.has(op.clientEventId)
+        );
+        if (
+          startAuthSeq === authPauseSeq &&
+          (!online || connectivity !== "online")
+        ) {
+          online = true;
+          connectivity = "online";
+          reconnectAttempt = 0;
+          clearReconnectTimer();
+        }
+        persist();
+        emit();
+      } catch (err) {
+        if (destroyed || isCallerAbortError(err)) return;
+        if (isAuthError(err)) {
+          markAuthPaused();
+          throw err;
+        }
+        if (isPoisonPillError(err)) {
+          if (batch.length === 1) {
+            persisted.pendingSync = persisted.pendingSync.filter(
+              (op) => !sentIds.has(op.clientEventId)
+            );
+            persist();
+            emit();
+            return;
+          }
+          throw err;
+        }
+        const retryAfterMs =
+          err instanceof PoorNetworkError ? err.retryAfterMs : undefined;
+        reportNetworkDegraded(retryAfterMs);
+        throw err;
+      }
+      return;
+    }
 
     if (flushPromise) {
       flushQueued = true;
       return flushPromise;
     }
 
-    clearRetry();
+    const reqOptions: ApiRequestOptions | undefined = undefined;
 
     const run = async (): Promise<void> => {
       try {
-        while (!destroyed && online && persisted.pendingSync.length > 0) {
+        while (
+          !destroyed &&
+          !explicitOffline &&
+          connectivity !== "auth_paused" &&
+          persisted.pendingSync.length > 0
+        ) {
           flushQueued = false;
-          const batch = persisted.pendingSync.slice(0, SYNC_BATCH_SIZE);
-          const sentIds = new Set(batch.map((op) => op.clientEventId));
-          const payload: FeedbackSyncEvent[] = batch.map(
-            ({ enqueuedAt: _enqueuedAt, ...event }) => event
+          // Defensively strip any invalid local-only `builtin:*` ref before sending.
+          const hadBuiltin = persisted.pendingSync.some((op) =>
+            isBundledFallbackRef(op.ref)
           );
+          if (hadBuiltin) {
+            persisted.pendingSync = persisted.pendingSync.filter(
+              (op) => !isBundledFallbackRef(op.ref)
+            );
+            persist();
+            emit();
+            if (persisted.pendingSync.length === 0) break;
+          }
 
-          await pushFeedback(payload);
+          const batch = takeSyncBatch(persisted.pendingSync, useKeepalive);
+          if (batch.length === 0) break;
+
+          const sentIds = new Set(batch.map((op) => op.clientEventId));
+          const payload: FeedbackSyncEvent[] = batch.map(toSyncEvent);
+          const startAuthSeq = authPauseSeq;
+
+          try {
+            await pushFeedback(payload, reqOptions);
+          } catch (batchErr) {
+            if (destroyed) return;
+            if (isPoisonPillError(batchErr)) {
+              if (batch.length === 1) {
+                // Permanent 4xx poison-pill item: drop individually so subsequent swipes drain cleanly.
+                persisted.pendingSync = persisted.pendingSync.filter(
+                  (op) => !sentIds.has(op.clientEventId)
+                );
+                persist();
+                emit();
+                continue;
+              }
+
+              // Multi-item batch rejected with 4xx: isolate and drop only poison-pill item(s).
+              for (const single of batch) {
+                if (destroyed) return;
+                try {
+                  await pushFeedback([toSyncEvent(single)], reqOptions);
+                  persisted.pendingSync = persisted.pendingSync.filter(
+                    (op) => op.clientEventId !== single.clientEventId
+                  );
+                  persist();
+                  emit();
+                } catch (singleErr) {
+                  if (isPoisonPillError(singleErr)) {
+                    persisted.pendingSync = persisted.pendingSync.filter(
+                      (op) => op.clientEventId !== single.clientEventId
+                    );
+                    persist();
+                    emit();
+                  } else {
+                    throw singleErr;
+                  }
+                }
+              }
+              continue;
+            }
+            throw batchErr;
+          }
+
           if (destroyed) return;
 
           persisted.pendingSync = persisted.pendingSync.filter(
             (op) => !sentIds.has(op.clientEventId)
           );
-          retryAttempt = 0;
+          if (
+            startAuthSeq === authPauseSeq &&
+            (!online || connectivity !== "online")
+          ) {
+            online = true;
+            connectivity = "online";
+            reconnectAttempt = 0;
+            clearReconnectTimer();
+          }
           persist();
           emit();
+
+          // A single keepalive hide-flush sends one bounded <=16 KiB batch.
+          if (useKeepalive) break;
         }
       } catch (err) {
-        if (!destroyed) {
-          scheduleSyncRetry();
+        if (!destroyed && !isCallerAbortError(err)) {
+          if (isAuthError(err)) {
+            markAuthPaused();
+          } else {
+            const retryAfterMs =
+              err instanceof PoorNetworkError ? err.retryAfterMs : undefined;
+            reportNetworkDegraded(retryAfterMs);
+          }
         }
         throw err;
       } finally {
@@ -1021,7 +1837,9 @@ export function createChatBookStore(
         if (
           !destroyed &&
           flushQueued &&
+          !useKeepalive &&
           online &&
+          connectivity === "online" &&
           persisted.pendingSync.length > 0
         ) {
           flushQueued = false;
@@ -1035,20 +1853,55 @@ export function createChatBookStore(
   }
 
   function setOnline(nextOnline: boolean): void {
-    if (online === nextOnline) return;
-    online = nextOnline;
-    if (!online) {
-      clearRetry();
-      clearHydrateRetry();
+    if (!nextOnline) {
+      explicitOffline = true;
+      clearReconnectTimer();
+      clearProbeDebounce();
+      const changed =
+        online || connectivity !== "degraded" || waiting || error !== null;
+      online = false;
+      connectivity = "degraded";
+      waiting = false;
       error = null;
-      emit();
+      if (changed) emit();
       return;
     }
 
+    explicitOffline = false;
+    reconnectAttempt = 0;
+    clearReconnectTimer();
+    clearProbeDebounce();
+
+    if (
+      !initCalled &&
+      listeners.size === 0 &&
+      mutationSeq === 0 &&
+      fallbackActive
+    ) {
+      fallbackActive = false;
+      deck = { cards: [], at: -1, furthestAt: -1 };
+      stagedLead = null;
+      sessionSeen = [];
+      persisted.drawCounter = 0;
+      online = true;
+      connectivity = "online";
+      error = null;
+      snapshot = buildSnapshot();
+      return;
+    }
+
+    const wasOnline = online && connectivity === "online";
+    online = true;
+    connectivity = "online";
     error = null;
-    emit();
+    if (!wasOnline) {
+      emit();
+    }
+
     if (!hydrated) {
-      void init();
+      if (initCalled) {
+        void probeReconnect();
+      }
     } else if (persisted.pendingSync.length > 0) {
       void flushPendingSync().catch(() => undefined);
     }
@@ -1056,11 +1909,21 @@ export function createChatBookStore(
 
   function destroy(): void {
     destroyed = true;
-    clearRetry();
-    clearHydrateRetry();
+    clearGraceTimer();
+    clearReconnectTimer();
+    clearProbeDebounce();
     if (windowAttached && typeof window !== "undefined") {
       window.removeEventListener("online", onWindowOnline);
       window.removeEventListener("offline", onWindowOffline);
+      window.removeEventListener("pageshow", onPageShow);
+      window.removeEventListener("pagehide", onPageHide);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+      if (attachedConnection) {
+        attachedConnection.removeEventListener("change", onConnectionChange);
+        attachedConnection = null;
+      }
       windowAttached = false;
     }
     listeners.clear();
@@ -1087,5 +1950,8 @@ export function createChatBookStore(
     getAiContext,
     flushPendingSync,
     setOnline,
+    reportNetworkDegraded,
+    reportAuthPaused: markAuthPaused,
+    probeReconnect,
   };
 }

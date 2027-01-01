@@ -12,12 +12,42 @@ import type {
   StorageLike,
   UserStylePersona,
 } from "./types";
-import type { Depth, Tone, TopicCard } from "../lib/types";
+import type { Depth, TopicCard } from "../lib/types";
 
 export const STORAGE_KEY = "chatbook:v2:state";
 export const MAX_AI_BANK = 40;
 export const MAX_FEEDBACK_HISTORY = 200;
 export const MAX_PENDING_SYNC = 300;
+
+const NON_ENGLISH_SCRIPT_RE =
+  /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}|\p{Script=Bopomofo}|\p{Script=Cyrillic}|\p{Script=Arabic}|\p{Script=Hebrew}|\p{Script=Devanagari}|\p{Script=Thai}|[\u3000-\u303F\uFF00-\uFFEF]/u;
+
+export function containsNonEnglishScript(text: string): boolean {
+  return NON_ENGLISH_SCRIPT_RE.test(text);
+}
+
+export function isEnglishTopicCard(card: TopicCard): boolean {
+  if (containsNonEnglishScript(card.topic.opener)) return false;
+  if ((card.topic.followups ?? []).some(containsNonEnglishScript)) return false;
+  return true;
+}
+
+export function sanitizeEnglishCard(card: TopicCard): TopicCard {
+  const cleanTitle = containsNonEnglishScript(card.sourceTitle);
+  const cleanNote = Boolean(
+    card.topic.note && containsNonEnglishScript(card.topic.note)
+  );
+  if (!cleanTitle && !cleanNote) return card;
+  const nextTopic = { ...card.topic };
+  if (cleanNote) {
+    delete nextTopic.note;
+  }
+  return {
+    ...card,
+    ...(cleanTitle ? { sourceTitle: "From your chat" } : {}),
+    topic: nextTopic,
+  };
+}
 
 export function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -176,6 +206,19 @@ function parseFeedbackRecord(value: unknown): FeedbackRecord | null {
   };
 }
 
+function migrateCards(raw: unknown): { cards: TopicCard[]; migrated: boolean } {
+  if (!Array.isArray(raw)) return { cards: [], migrated: false };
+  const valid = raw.filter(isTopicCard);
+  const englishOnly = valid.filter(isEnglishTopicCard);
+  let migrated = englishOnly.length !== valid.length;
+  const sanitized = englishOnly.map((card) => {
+    const clean = sanitizeEnglishCard(card);
+    if (clean !== card) migrated = true;
+    return clean;
+  });
+  return { cards: sanitized, migrated };
+}
+
 export function loadPersistedState(
   storage: StorageLike,
   nowIso = new Date().toISOString()
@@ -199,6 +242,7 @@ export function loadPersistedState(
   }
 
   const rec = parsed as Record<string, unknown>;
+  let migrated = false;
   const feedback: Record<string, FeedbackRecord> = {};
   if (rec.feedback && typeof rec.feedback === "object" && !Array.isArray(rec.feedback)) {
     for (const [k, v] of Object.entries(rec.feedback as Record<string, unknown>)) {
@@ -221,6 +265,10 @@ export function loadPersistedState(
         typeof entry.likedAt === "number" &&
         typeof entry.drawCountAtLike === "number"
       ) {
+        if (typeof entry.opener === "string" && containsNonEnglishScript(entry.opener)) {
+          migrated = true;
+          continue;
+        }
         likedCooldowns[ref] = {
           ref,
           likedAt: entry.likedAt,
@@ -274,6 +322,10 @@ export function loadPersistedState(
         .filter((item): item is PendingFeedbackOp => {
           if (!item || typeof item !== "object") return false;
           const op = item as Record<string, unknown>;
+          if (typeof op.ref === "string" && op.ref.startsWith("builtin:")) {
+            migrated = true;
+            return false;
+          }
           return (
             typeof op.clientEventId === "string" &&
             typeof op.ref === "string" &&
@@ -284,12 +336,19 @@ export function loadPersistedState(
         .slice(-MAX_PENDING_SYNC)
     : [];
 
-  return {
+  const catalogResult = migrateCards(rec.catalog);
+  const aiBankResult = migrateCards(rec.aiBank);
+  if (catalogResult.migrated || aiBankResult.migrated) {
+    migrated = true;
+  }
+  if (rec.lastTone !== null && rec.lastTone !== undefined) {
+    migrated = true;
+  }
+
+  const state: PersistedStateV2 = {
     version: 2,
-    catalog: Array.isArray(rec.catalog) ? rec.catalog.filter(isTopicCard) : [],
-    aiBank: Array.isArray(rec.aiBank)
-      ? rec.aiBank.filter(isTopicCard).slice(-MAX_AI_BANK)
-      : [],
+    catalog: catalogResult.cards,
+    aiBank: aiBankResult.cards.slice(-MAX_AI_BANK),
     feedback,
     feedbackHistory: Array.isArray(rec.feedbackHistory)
       ? rec.feedbackHistory
@@ -302,11 +361,19 @@ export function loadPersistedState(
     pendingSync,
     drawCounter:
       typeof rec.drawCounter === "number" && rec.drawCounter >= 0 ? rec.drawCounter : 0,
-    lastTone: (rec.lastTone === "fun" || rec.lastTone === "real"
-      ? rec.lastTone
-      : null) as Tone | null,
+    lastTone: null,
     updatedAt: typeof rec.updatedAt === "string" ? rec.updatedAt : nowIso,
   };
+
+  if (migrated) {
+    try {
+      savePersistedState(storage, state);
+    } catch {
+      // Ignore write errors during opportunistic migration.
+    }
+  }
+
+  return state;
 }
 
 export function savePersistedState(

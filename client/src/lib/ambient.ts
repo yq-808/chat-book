@@ -3,8 +3,9 @@
  * deck-blending helpers.
  *
  * Requires zero direct DOM globals so `node:test` can exercise every rolling
- * cycle, backoff curve, offline pause/resume, persona context forwarding,
- * tone epoch transition, gesture gate, and deck blend deterministically.
+ * cycle, backoff curve, offline/degraded pause & unified auto-reconnect resume,
+ * cold-start `getListenStatus` recovery, persona context forwarding, tone epoch
+ * transition, gesture gate, and deck blend deterministically.
  */
 
 import {
@@ -23,6 +24,9 @@ import {
 } from "./audio";
 import {
   getListenStatus,
+  isAuthError,
+  isCallerAbortError,
+  isTransientNetworkError,
   suggestFromAudio,
   type ListenSuggestPayload,
 } from "./api";
@@ -286,6 +290,8 @@ export function createBrowserAmbientDeps(options: {
 export interface AmbientCallbacks {
   onSuggestions: (result: ListenSuggestResponse, toneEpoch: number) => void;
   onMicStatus?: (status: AmbientMicStatus) => void;
+  onNetworkDegraded?: () => void;
+  onAuthPaused?: () => void;
 }
 
 export interface AmbientController {
@@ -441,6 +447,38 @@ export function createAmbientController<TStream = unknown>(
     }
   }
 
+  function teardownAndPauseOnline(): void {
+    online = false;
+    runToken += 1;
+    statusAbort?.abort();
+    statusAbort = null;
+    abortAllSuggests();
+    teardownCapture();
+    emitMicStatus("idle");
+  }
+
+  function pauseForAuthError(): boolean {
+    if (callbacks.onAuthPaused) {
+      callbacks.onAuthPaused();
+    } else if (callbacks.onNetworkDegraded) {
+      callbacks.onNetworkDegraded();
+    } else {
+      return false;
+    }
+    teardownAndPauseOnline();
+    return true;
+  }
+
+  function pauseForDegradedNetwork(): boolean {
+    if (!callbacks.onNetworkDegraded) return false;
+    callbacks.onNetworkDegraded();
+    if (!isActive()) {
+      teardownAndPauseOnline();
+      return true;
+    }
+    return false;
+  }
+
   async function analyzeWindow(
     token: number,
     recorded: AmbientRecordedWindow
@@ -487,8 +525,21 @@ export function createAmbientController<TStream = unknown>(
 
       previousHeard = result.heard;
       callbacks.onSuggestions(result, requestEpoch);
-    } catch {
-      if (!isActive() || token !== runToken || requestEpoch !== toneEpoch) return;
+    } catch (err) {
+      if (
+        !isActive() ||
+        token !== runToken ||
+        requestEpoch !== toneEpoch ||
+        isCallerAbortError(err)
+      ) {
+        return;
+      }
+      if (isAuthError(err)) {
+        if (pauseForAuthError()) return;
+      }
+      if (isTransientNetworkError(err)) {
+        if (pauseForDegradedNetwork()) return;
+      }
       recordFailure();
     } finally {
       activeSuggestAborts.delete(ac);
@@ -545,9 +596,17 @@ export function createAmbientController<TStream = unknown>(
       let status: ListenStatus;
       try {
         status = await getStatus(ac.signal);
-      } catch {
+      } catch (err) {
         if (statusAbort === ac) statusAbort = null;
-        if (!isActive() || token !== runToken) return;
+        if (!isActive() || token !== runToken || isCallerAbortError(err)) {
+          return;
+        }
+        if (isAuthError(err)) {
+          if (pauseForAuthError()) return;
+        }
+        if (isTransientNetworkError(err)) {
+          if (pauseForDegradedNetwork()) return;
+        }
         scheduleRetry(token, recordFailure());
         return;
       }
@@ -752,17 +811,35 @@ export function createAmbientController<TStream = unknown>(
     },
 
     setOnline(nextOnline: boolean) {
-      if (online === nextOnline) return;
+      const changed = online !== nextOnline;
       online = nextOnline;
-      runToken += 1;
 
-      if (!online) {
+      if (!nextOnline) {
+        if (!changed && stream === null && statusAbort === null && activeSuggestAborts.size === 0) {
+          return;
+        }
+        runToken += 1;
         statusAbort?.abort();
         statusAbort = null;
         abortAllSuggests();
         teardownCapture();
         emitMicStatus("idle");
-      } else if (started && !stopped && isActive()) {
+        return;
+      }
+
+      const needsKick =
+        changed ||
+        (stream === null &&
+          !startingStream &&
+          statusAbort === null &&
+          retryTimer === null &&
+          !unsupported &&
+          !micDenied &&
+          !awaitingGesture &&
+          (!statusChecked || configured));
+
+      if (started && !stopped && needsKick && isActive()) {
+        runToken += 1;
         consecutiveFailures = 0;
         cooldownUntil = 0;
         void runPipeline(runToken, false);

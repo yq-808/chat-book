@@ -227,6 +227,7 @@ function mulberry32(seed: number): () => number {
 export interface SelectNextLocalOptions {
   tone?: Tone | null;
   exclude?: Iterable<string>;
+  currentRef?: string | null;
   feedback: Record<string, FeedbackRecord>;
   cooldowns: Record<string, LikedCooldownEntry>;
   persona: UserStylePersona;
@@ -326,7 +327,11 @@ export function selectNextLocalCard(
   } else {
     wrapped = excluded.size > 0 && eligible.length > 0;
     const ready = eligible.filter((card) => !inCooldown(card));
-    candidates = ready.length > 0 ? ready : eligible;
+    const wrapPool = ready.length > 0 ? ready : eligible;
+    const withoutCurrent = opts.currentRef
+      ? wrapPool.filter((card) => card.ref !== opts.currentRef)
+      : wrapPool;
+    candidates = withoutCurrent.length > 0 ? withoutCurrent : wrapPool;
   }
 
   const avoidedLower = new Set(

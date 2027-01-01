@@ -15,6 +15,12 @@ import type {
 
 export type { FeedbackKind, FeedbackSyncEvent, MarkActionKind, UserPersonaPromptHint };
 
+export type ConnectivityState =
+  | "online"
+  | "degraded"
+  | "probing"
+  | "auth_paused";
+
 export interface DeckState {
   cards: PickView[];
   at: number;
@@ -66,8 +72,10 @@ export interface AiPromptContext {
 
 export interface DataSnapshot {
   deck: DeckState;
+  peekCard: TopicCard | null;
   tone: Tone | null;
   online: boolean;
+  connectivity: ConnectivityState;
   hydrated: boolean;
   waiting: boolean;
   error: string | null;
@@ -111,6 +119,10 @@ export interface IngestAmbientOptions {
   maxHistory?: number;
 }
 
+export interface FlushPendingSyncOptions {
+  keepalive?: boolean;
+}
+
 export interface ChatBookStore {
   getSnapshot(): DataSnapshot;
   subscribe(listener: () => void): () => void;
@@ -132,8 +144,11 @@ export interface ChatBookStore {
     opts?: IngestAmbientOptions
   ): { addedCount: number; advanced: boolean };
   getAiContext(): AiPromptContext;
-  flushPendingSync(): Promise<void>;
+  flushPendingSync(opts?: FlushPendingSyncOptions): Promise<void>;
   setOnline(online: boolean): void;
+  reportNetworkDegraded(retryAfterMs?: number): void;
+  reportAuthPaused(): void;
+  probeReconnect(): Promise<void>;
 }
 
 export interface SyncMarksResponse {

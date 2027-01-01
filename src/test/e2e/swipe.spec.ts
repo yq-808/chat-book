@@ -1,25 +1,27 @@
 /**
- * Pure Tinder Left/Right horizontal swipe gesture specs.
+ * Pure Tinder Left/Right horizontal swipe gesture specs on the full-screen
+ * movable writing-paper sheet.
  *
  * Verifies:
- *  1. 1:1 horizontal drag follow with tilt and `--like-alpha` / `--pass-alpha`
- *     stamp overlays on `.deal`, without committing before finger lifts.
+ *  1. 1:1 horizontal drag follow with tilt and icon-only `--like-alpha` /
+ *     `--pass-alpha` stamp overlays (`👍` / `👎`, zero words, opacity 0 at rest),
+ *     without committing before finger lifts.
  *  2. Short slow horizontal drag (including slow mid-range drags inside
  *     `[34px, 72px)` with `vx < 0.42`) snaps back cleanly to `tx = 0`.
- *  3. Swipe Right (`dx = +120`) flies right, records Like (`👍`), advances,
- *     returns via Back showing `aria-pressed="true"` + `Liked` pill, and repeat
- *     touch right-swipe stays liked without enqueuing duplicate sync events.
- *  4. Swipe Left (`dx = -120`) flies left, records Dislike (`👎`), advances, and
- *     suppresses the disliked card across subsequent draws (with isolated server
- *     routes so the shared E2E store stays clean).
+ *  3. Swipe Right (`dx = +120`) flies right, records Like (`👍`) silently in
+ *     `chatbook:v2:state` + `/api/feedback/sync`, advances, walks back via
+ *     `ArrowUp` with zero `.status-pill`, and repeat touch right-swipe stays
+ *     liked without enqueuing duplicate sync events.
+ *  4. Swipe Left (`dx = -120`) flies left, records Dislike (`👎`) silently,
+ *     advances, and suppresses the disliked card across subsequent draws.
  *  5. Quick velocity flick (`dx = ±48` in <80ms) commits both Like and Pass
  *     below the 72px distance threshold.
  *  6. 24px iOS Safari screen edge-zone guard ignores drags starting at `x = 8`
  *     or `innerWidth - 8`.
  *  7. Vertical drag (`dy = -120, dx = 0`) does not trigger a horizontal swipe.
  *  8. Active drag blocks concurrent keyboard shortcuts, ignores secondary
- *     multi-touch finger lifts (`Touch.identifier`), and cancels cleanly when an
- *     explicit action button is clicked without double-committing.
+ *     multi-touch finger lifts (`Touch.identifier`), and cancels cleanly on
+ *     `touchcancel` without committing trailing move/end events.
  *  9. At `MAX_DECK_HISTORY = 40` on a 1-card pool (`currentKey` unchanged after
  *     wrap deal), `commitSwipe` settles `.deal` cleanly back to `opacity: 1`.
  * 10. Desktop mouse pointer drag follows 1:1 and commits Like + advance cleanly.
@@ -30,6 +32,7 @@ import { expect, test, type Page } from "@playwright/test";
 // Narrow browser globals so `tsc -p tsconfig.typecheck.json` stays on `lib: ["ES2022"]`.
 interface LocalElement {
   dispatchEvent(ev: object): boolean;
+  textContent?: string | null;
 }
 declare const document: {
   querySelector(selector: string): LocalElement | null;
@@ -38,6 +41,7 @@ declare const window: { innerWidth: number };
 declare function getComputedStyle(el: LocalElement): {
   transform: string;
   opacity: string;
+  visibility: string;
   getPropertyValue(name: string): string;
 };
 declare function requestAnimationFrame(cb: (t: number) => void): number;
@@ -58,6 +62,23 @@ interface TransformReadout {
 interface SyncedEvent {
   ref?: string;
   kind?: string;
+}
+
+interface StoredState {
+  catalog?: Array<{ ref: string }>;
+  feedback?: Record<string, { ref: string; kind: "like" | "dislike"; opener?: string }>;
+  likedCooldowns?: Record<string, { ref: string; opener?: string }>;
+}
+
+async function readStoredState(page: Page): Promise<StoredState | null> {
+  return page.evaluate(() => {
+    const raw = (
+      globalThis as unknown as {
+        localStorage?: { getItem(k: string): string | null };
+      }
+    ).localStorage?.getItem("chatbook:v2:state");
+    return raw ? (JSON.parse(raw) as StoredState) : null;
+  });
 }
 
 async function isolateServerMarks(
@@ -251,10 +272,18 @@ test.describe("Tinder horizontal swipe gestures", () => {
     await expect(page.locator(".topic .opener")).toBeVisible();
   });
 
-  test("1. follows horizontal drag 1:1 with tilt and stamps without committing before lift", async ({
+  test("1. follows horizontal drag 1:1 with tilt and icon-only stamps without committing before lift", async ({
     page,
   }) => {
     const before = await page.locator(".topic .opener").innerText();
+    const likeStamp = page.locator(".swipe-stamp.like");
+    const passStamp = page.locator(".swipe-stamp.pass");
+    await expect(likeStamp).toHaveText("👍");
+    await expect(passStamp).toHaveText("👎");
+    expect(await likeStamp.innerText()).not.toMatch(/like/i);
+    expect(await passStamp.innerText()).not.toMatch(/pass/i);
+    await expect(likeStamp).toHaveCSS("opacity", "0");
+    await expect(passStamp).toHaveCSS("opacity", "0");
 
     await dispatchTouchDrag(page, { dx: 54, steps: 4, stepDelayMs: 20, lift: false });
     const right = await readDealTransform(page);
@@ -306,46 +335,60 @@ test.describe("Tinder horizontal swipe gestures", () => {
     await expect(page.locator(".topic .opener")).toHaveText(before);
   });
 
-  test("3. swipe right (+120px) likes card, advances, Back shows it liked, and repeat swipe right skips duplicate sync", async ({
+  test("3. swipe right (+120px) likes sheet silently, advances, ArrowUp walks back cleanly, and repeat swipe right skips duplicate sync", async ({
     page,
   }) => {
-    const likedOpener = await page.locator(".topic .opener").innerText();
+    const likedOpener = (await page.locator(".topic .opener").innerText()).trim();
     await dispatchTouchDrag(page, { dx: 120, steps: 4, stepDelayMs: 16, lift: true });
     await expect(page.locator(".topic .opener")).not.toHaveText(likedOpener);
     await expect
       .poll(() => syncedEvents.filter((e) => e.kind === "like").length)
       .toBe(1);
 
-    await page.getByRole("button", { name: "Previous topic", exact: true }).click();
+    const stored = await readStoredState(page);
+    expect(
+      Object.values(stored?.feedback ?? {}).some(
+        (f) => f.kind === "like" && f.opener === likedOpener
+      )
+    ).toBe(true);
+    expect(
+      Object.values(stored?.likedCooldowns ?? {}).some((c) => c.opener === likedOpener)
+    ).toBe(true);
+
+    await page.keyboard.press("ArrowUp");
     await expect(page.locator(".topic .opener")).toHaveText(likedOpener);
-    await expect(
-      page.getByRole("button", { name: "Like this topic", exact: true })
-    ).toHaveAttribute("aria-pressed", "true");
-    await expect(page.locator(".topic .status-pill.liked")).toBeVisible();
+    await expect(page.locator(".topic .status-pill")).toHaveCount(0);
 
     // Repeat touch right-swipe on the already-liked card stays liked and emits zero duplicate sync ops.
     await dispatchTouchDrag(page, { dx: 120, steps: 4, stepDelayMs: 16, lift: true });
     await expect(page.locator(".topic .opener")).not.toHaveText(likedOpener);
-    await page.getByRole("button", { name: "Previous topic", exact: true }).click();
+    await page.keyboard.press("ArrowUp");
     await expect(page.locator(".topic .opener")).toHaveText(likedOpener);
-    await expect(page.locator(".topic .status-pill.liked")).toBeVisible();
     expect(syncedEvents.filter((e) => e.kind === "like").length).toBe(1);
   });
 
-  test("4. swipe left (-120px) dislikes card, advances, and suppresses it across subsequent draws", async ({
+  test("4. swipe left (-120px) dislikes sheet silently, advances, and suppresses it across subsequent draws", async ({
     page,
   }) => {
     const dislikedOpener = (await page.locator(".topic .opener").innerText()).trim();
     await dispatchTouchDrag(page, { dx: -120, steps: 4, stepDelayMs: 16, lift: true });
     await expect(page.locator(".topic .opener")).not.toHaveText(dislikedOpener);
-    await expect(page.locator(".pick-count")).toContainText("5 to choose from");
+    await expect
+      .poll(() => syncedEvents.filter((e) => e.kind === "dislike").length)
+      .toBe(1);
+
+    const stored = await readStoredState(page);
+    expect(
+      Object.values(stored?.feedback ?? {}).some(
+        (f) => f.kind === "dislike" && f.opener === dislikedOpener
+      )
+    ).toBe(true);
 
     for (let i = 0; i < 8; i += 1) {
       const current = (await page.locator(".topic .opener").innerText()).trim();
       expect(current).not.toBe(dislikedOpener);
       await page.keyboard.press("ArrowDown");
       if (i < 3) {
-        // Before wrapping the 5-card non-disliked pool, every unseen draw is guaranteed distinct.
         await expect(page.locator(".topic .opener")).not.toHaveText(current);
       } else {
         await page.waitForTimeout(50);
@@ -357,23 +400,36 @@ test.describe("Tinder horizontal swipe gestures", () => {
   test("5. quick velocity flicks (±48px in <80ms) commit both Like and Pass below the 72px distance threshold", async ({
     page,
   }) => {
-    const first = await page.locator(".topic .opener").innerText();
+    const first = (await page.locator(".topic .opener").innerText()).trim();
     await dispatchTouchDrag(page, { dx: 48, steps: 3, stepDelayMs: 8, lift: true });
     await expect(page.locator(".topic .opener")).not.toHaveText(first);
+    await expect
+      .poll(() => syncedEvents.filter((e) => e.kind === "like").length)
+      .toBe(1);
 
-    await page.getByRole("button", { name: "Previous topic", exact: true }).click();
+    await page.keyboard.press("ArrowUp");
     await expect(page.locator(".topic .opener")).toHaveText(first);
-    await expect(
-      page.getByRole("button", { name: "Like this topic", exact: true })
-    ).toHaveAttribute("aria-pressed", "true");
-
     await page.keyboard.press("ArrowDown");
     await expect(page.locator(".topic .opener")).not.toHaveText(first);
-    const second = await page.locator(".topic .opener").innerText();
+    const second = (await page.locator(".topic .opener").innerText()).trim();
 
     await dispatchTouchDrag(page, { dx: -48, steps: 3, stepDelayMs: 8, lift: true });
     await expect(page.locator(".topic .opener")).not.toHaveText(second);
-    await expect(page.locator(".pick-count")).toContainText("5 to choose from");
+    await expect
+      .poll(() => syncedEvents.filter((e) => e.kind === "dislike").length)
+      .toBe(1);
+
+    const stored = await readStoredState(page);
+    expect(
+      Object.values(stored?.feedback ?? {}).some(
+        (f) => f.kind === "like" && f.opener === first
+      )
+    ).toBe(true);
+    expect(
+      Object.values(stored?.feedback ?? {}).some(
+        (f) => f.kind === "dislike" && f.opener === second
+      )
+    ).toBe(true);
   });
 
   test("6. edge-zone guard ignores horizontal drags starting within 24px of viewport edges", async ({
@@ -416,7 +472,7 @@ test.describe("Tinder horizontal swipe gestures", () => {
     await expect(page.locator(".topic .opener")).toHaveText(before);
   });
 
-  test("8. active drag blocks keyboard shortcuts, ignores secondary touchId lifts, and cancels cleanly on explicit button click", async ({
+  test("8. active drag blocks keyboard shortcuts, ignores secondary touchId lifts, and cancels cleanly on touchcancel", async ({
     page,
   }) => {
     const first = await page.locator(".topic .opener").innerText();
@@ -436,6 +492,7 @@ test.describe("Tinder horizontal swipe gestures", () => {
     await page.keyboard.press("Space");
     await expect(page.locator(".topic .opener")).toHaveText(first);
     expect((await readDealTransform(page)).tx).toBeGreaterThan(35);
+    expect(syncedEvents).toHaveLength(0);
 
     // Lifting an unrelated second finger (touchId = 2) must NOT terminate touchId = 1's drag.
     await page.evaluate(() => {
@@ -464,11 +521,9 @@ test.describe("Tinder horizontal swipe gestures", () => {
       target.dispatchEvent(ev);
     });
     expect((await readDealTransform(page)).tx).toBeGreaterThan(35);
+    expect(syncedEvents).toHaveLength(0);
 
-    // Clicking an explicit action button cancels the active drag cleanly and commits immediately.
-    await page.getByRole("button", { name: "Like this topic", exact: true }).click();
-
-    // Trailing move/end from the cancelled touch must be ignored without clobbering or double-committing.
+    // Cancelling touchId = 1 springs back cleanly and ignores trailing move/end from that touch.
     await page.evaluate(() => {
       const target = document.querySelector(".pick-card");
       if (!target) return;
@@ -480,6 +535,12 @@ test.describe("Tinder horizontal swipe gestures", () => {
         pageX: 330,
         pageY: 400,
       };
+      const cancelEv = new Event("touchcancel", { bubbles: true, cancelable: true });
+      Object.defineProperty(cancelEv, "changedTouches", { value: [touch] });
+      Object.defineProperty(cancelEv, "touches", { value: [] });
+      Object.defineProperty(cancelEv, "targetTouches", { value: [] });
+      target.dispatchEvent(cancelEv);
+
       const moveEv = new Event("touchmove", { bubbles: true, cancelable: true });
       Object.defineProperty(moveEv, "changedTouches", { value: [touch] });
       Object.defineProperty(moveEv, "touches", { value: [touch] });
@@ -493,12 +554,94 @@ test.describe("Tinder horizontal swipe gestures", () => {
       target.dispatchEvent(endEv);
     });
 
-    await expect(page.locator(".topic .opener")).not.toHaveText(first);
-    const second = await page.locator(".topic .opener").innerText();
     await expect.poll(async () => Math.abs((await readDealTransform(page)).tx)).toBeLessThan(1);
     await expect.poll(async () => (await readDealTransform(page)).opacity).toBeGreaterThan(0.95);
-    await expect(page.locator(".topic .opener")).toHaveText(second);
-    expect(syncedEvents.filter((e) => e.kind === "like").length).toBe(1);
+    await expect(page.locator(".topic .opener")).toHaveText(first);
+    expect(syncedEvents).toHaveLength(0);
+  });
+
+  test("11. B-P1-1: commit promotes pre-staged underlay opener synchronously via useLayoutEffect with underlay immediately hidden", async ({
+    page,
+  }) => {
+    const underlayBefore = await page.evaluate(
+      () => document.querySelector(".underlay-opener")?.textContent?.trim() ?? ""
+    );
+    expect(underlayBefore.length).toBeGreaterThan(0);
+
+    await dispatchTouchDrag(page, { dx: 120, steps: 4, stepDelayMs: 16, lift: true });
+    await expect(page.locator(".topic .opener")).toHaveText(underlayBefore, { timeout: 2_000 });
+
+    const post = await page.evaluate(() => {
+      const u = document.querySelector(".underlay-sheet");
+      const d = document.querySelector(".deal");
+      return {
+        underlayVisibility: u ? getComputedStyle(u).visibility : "",
+        dealOpacity: d ? Number(getComputedStyle(d).opacity || "1") : 0,
+      };
+    });
+    expect(post.underlayVisibility).toBe("hidden");
+    expect(post.dealOpacity).toBeGreaterThan(0.95);
+  });
+
+  test("12. B-P1-2: reverse-flick velocity veto cancels right and left drags even when lifted past 72px commit threshold", async ({
+    page,
+  }) => {
+    const first = await page.locator(".topic .opener").innerText();
+
+    const touchPeekAndReverseFlick = async (
+      startX: number,
+      peakX: number,
+      midBackX: number,
+      liftX: number
+    ) => {
+      await page.evaluate(
+        async ([x0, xPeak, xMid, xLift]) => {
+          const target = document.querySelector(".pick-card");
+          if (!target) throw new Error(".pick-card not found");
+          const fire = (type: string, x: number, active: boolean) => {
+            const touch = {
+              identifier: 9,
+              target,
+              clientX: x,
+              clientY: 400,
+              pageX: x,
+              pageY: 400,
+            };
+            const ev = new Event(type, { bubbles: true, cancelable: true });
+            Object.defineProperty(ev, "changedTouches", { value: [touch] });
+            Object.defineProperty(ev, "touches", { value: active ? [touch] : [] });
+            Object.defineProperty(ev, "targetTouches", { value: active ? [touch] : [] });
+            target.dispatchEvent(ev);
+          };
+          const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+          fire("touchstart", x0!, true);
+          await wait(16);
+          fire("touchmove", Math.round((x0! + xPeak!) / 2), true);
+          await wait(16);
+          fire("touchmove", xPeak!, true);
+          // Hold peek beyond VELOCITY_WINDOW_MS (100ms), then flick rapidly back toward center
+          await wait(120);
+          fire("touchmove", xMid!, true);
+          await wait(16);
+          fire("touchmove", xLift!, true);
+          await wait(4);
+          fire("touchend", xLift!, false);
+        },
+        [startX, peakX, midBackX, liftX]
+      );
+    };
+
+    // Drag right to +115px, peek, flick back left lifting at +76px (>= 72px threshold, vx < -0.25) -> vetoed!
+    await touchPeekAndReverseFlick(160, 275, 256, 236);
+    await expect.poll(async () => Math.abs((await readDealTransform(page)).tx)).toBeLessThan(1);
+    await expect(page.locator(".topic .opener")).toHaveText(first);
+    expect(syncedEvents).toHaveLength(0);
+
+    // Symmetrically drag left to -115px, peek, flick back right lifting at -76px (<= -72px threshold, vx > +0.25) -> vetoed!
+    await touchPeekAndReverseFlick(240, 125, 144, 164);
+    await expect.poll(async () => Math.abs((await readDealTransform(page)).tx)).toBeLessThan(1);
+    await expect(page.locator(".topic .opener")).toHaveText(first);
+    expect(syncedEvents).toHaveLength(0);
   });
 });
 
@@ -507,13 +650,15 @@ test.describe("Deck history cap & desktop mouse pointer drag", () => {
     page,
     isMobile,
   }) => {
-    await isolateServerMarks(page, { maxCards: 1 });
+    const { syncedEvents } = await isolateServerMarks(page, { maxCards: 1 });
     const catalogReady = page.waitForResponse(
       (res) => res.url().includes("/api/catalog") && res.status() === 200
     );
     await page.goto("/");
     await catalogReady;
-    await expect(page.locator(".pick-count")).toContainText("1 to choose from");
+    await expect
+      .poll(async () => (await readStoredState(page))?.catalog?.length ?? 0)
+      .toBe(1);
     const soloOpener = await page.locator(".topic .opener").innerText();
 
     // Advance to MAX_DECK_HISTORY = 40 (`deck.at === 39`, `shownKey === "39:<ref>"`).
@@ -533,7 +678,9 @@ test.describe("Deck history cap & desktop mouse pointer drag", () => {
       await page.keyboard.press("ArrowRight");
     }
 
-    await expect(page.locator(".topic .status-pill.liked")).toBeVisible();
+    await expect
+      .poll(() => syncedEvents.filter((e) => e.kind === "like").length)
+      .toBe(1);
     await expect(page.locator(".topic .opener")).toHaveText(soloOpener);
     await expect
       .poll(async () => (await readDealTransform(page)).opacity, { timeout: 3_000 })
@@ -574,9 +721,9 @@ test.describe("Deck history cap & desktop mouse pointer drag", () => {
     await page.mouse.up();
 
     await expect(page.locator(".topic .opener")).not.toHaveText(first);
-    await page.getByRole("button", { name: "Previous topic", exact: true }).click();
-    await expect(page.locator(".topic .opener")).toHaveText(first);
-    await expect(page.locator(".topic .status-pill.liked")).toBeVisible();
     await expect.poll(() => syncedEvents.some((e) => e.kind === "like")).toBe(true);
+    await page.keyboard.press("ArrowUp");
+    await expect(page.locator(".topic .opener")).toHaveText(first);
+    await expect(page.locator(".topic .status-pill")).toHaveCount(0);
   });
 });

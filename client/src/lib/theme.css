@@ -1,14 +1,6 @@
 /*
- * The one shared stylesheet — design tokens and the handful of building blocks
- * the page uses. Page- and component-specific rules live beside the component.
- *
- * ## Mobile first, genuinely
- *
- * The base rules here are the PHONE, and the media query adds the desktop. That
- * is the opposite of the usual arrangement and it is the whole design brief:
- * this app is opened one-handed, at arm's length, in bad light, during a pause
- * in a conversation you are trying to rescue. A laptop is where you write the
- * packs, not where you use them.
+ * The one shared stylesheet — design tokens and full-bleed viewport setup
+ * for the movable sheet of warm writing paper. Mobile first, genuinely.
  */
 
 :root {
@@ -19,34 +11,19 @@
   --paper: #fffdf8;
   --paper-2: #f8f2e8;
   --rule: #e1d8c8;
-  --rule-strong: #c9bda8;
   --ink: #24211b;
   --ink-soft: #6a6255;
   --ink-faint: #71685b;
 
-  /* Accents & warm tactile feedback stamps */
+  /* Accents & subtle drag tints */
   --accent: #2f5d8c;
-  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
-  --margin-red: #d0604f;
   --like: #2d7a53;
   --like-soft: color-mix(in srgb, var(--like) 13%, transparent);
   --pass: #b34934;
   --pass-soft: color-mix(in srgb, var(--pass) 13%, transparent);
 
-  --shadow-sm: 0 1px 2px rgba(60, 48, 30, 0.06);
-  --shadow: 0 1px 2px rgba(60, 48, 30, 0.05), 0 8px 24px rgba(60, 48, 30, 0.07);
-  --shadow-card: 0 2px 6px rgba(60, 48, 30, 0.05), 0 14px 32px rgba(60, 48, 30, 0.08);
-
-  --radius-sm: 8px;
-  --radius: 20px;
-
-  --s1: 4px;
-  --s2: 8px;
-  --s3: 12px;
   --s4: 16px;
   --s5: 20px;
-  --s6: 24px;
-  --s7: 32px;
 
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
   --font-read: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua",
@@ -59,20 +36,14 @@
     --paper: #1c1a16;
     --paper-2: #232019;
     --rule: #33302a;
-    --rule-strong: #46413a;
     --ink: #ece7db;
     --ink-soft: #a49b8a;
     --ink-faint: #908777;
     --accent: #7aa9d8;
-    --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
-    --margin-red: #e0796a;
     --like: #6ec495;
     --like-soft: color-mix(in srgb, var(--like) 18%, transparent);
     --pass: #e68670;
     --pass-soft: color-mix(in srgb, var(--pass) 18%, transparent);
-    --shadow-sm: none;
-    --shadow: none;
-    --shadow-card: 0 10px 28px rgba(0, 0, 0, 0.34);
   }
 }
 
@@ -80,158 +51,40 @@
   box-sizing: border-box;
 }
 
-body {
+html,
+body,
+#app {
   margin: 0;
-  padding: 14px var(--s4) calc(14px + env(safe-area-inset-bottom));
-  background: var(--bg);
+  padding: 0;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--paper);
+}
+
+body {
   color: var(--ink);
   font: 15px/1.55 var(--font);
-  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   -webkit-tap-highlight-color: transparent;
 }
 
-.wrap {
-  max-width: 620px;
-  margin: 0 auto;
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
-/* Header ------------------------------------------------------------------ */
-header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--s3);
-  margin-bottom: var(--s4);
-}
-h1 {
-  font-family: var(--font-read);
-  font-size: 19px;
-  font-weight: 600;
-  margin: 0;
-  letter-spacing: -0.01em;
-}
-.sub {
-  color: var(--ink-soft);
-  font-size: 12.5px;
-  margin-top: 2px;
-}
-
-/* Buttons ------------------------------------------------------------------
- *
- * 44px minimum on every tappable control on the page. */
-button {
-  font: inherit;
-  font-size: 14px;
-  font-weight: 550;
-  min-height: 44px;
-  padding: 10px 16px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  background: var(--paper);
-  color: var(--ink-soft);
-  border: 1px solid var(--rule);
-  box-shadow: var(--shadow-sm);
-  transition: background 0.14s, color 0.14s, border-color 0.14s, transform 0.06s;
-}
-button:hover:not(:disabled) {
-  color: var(--ink);
-  border-color: var(--rule-strong);
-}
-button:active:not(:disabled) {
-  transform: scale(0.98);
-}
-button:disabled {
-  opacity: 0.42;
-  cursor: default;
-}
-button.ghost {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-  color: var(--accent);
-}
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-
-/* Chips ------------------------------------------------------------------- */
-.chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  font-size: 12px;
-  font-weight: 560;
-  padding: 5px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--rule);
-  background: var(--paper);
-  color: var(--ink-soft);
-  white-space: nowrap;
-}
-.chip.on {
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
-  color: var(--accent);
-}
-
-/* The row the two tone buttons sit in. */
-.strip {
-  display: flex;
-  gap: var(--s2);
-  overflow-x: auto;
-  scrollbar-width: none;
-  margin: 0 calc(var(--s4) * -1) var(--s4);
-  padding: 2px var(--s4);
-}
-.strip::-webkit-scrollbar {
-  display: none;
-}
-.strip > * {
-  flex: none;
-}
-
-/* Small shared text bits -------------------------------------------------- */
-.faint {
-  color: var(--ink-faint);
-  font-size: 12px;
-}
-.empty {
-  color: var(--ink-soft);
-  font-size: 14px;
-  text-align: center;
-  padding: var(--s6) var(--s4);
-  line-height: 1.7;
-}
-.empty code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  padding: 1px 5px;
-  border-radius: 5px;
-  background: var(--paper-2);
-  border: 1px solid var(--rule);
-}
-.err {
-  color: var(--margin-red);
-  font-size: 13px;
-  padding: var(--s2) 0;
-}
-
-/* Desktop ----------------------------------------------------------------- */
-@media (min-width: 720px) {
-  body {
-    padding: var(--s7) var(--s6);
-  }
-  .wrap {
-    max-width: 680px;
-  }
-  .strip {
-    margin-left: 0;
-    margin-right: 0;
-    padding-left: 0;
-    padding-right: 0;
-  }
 }
