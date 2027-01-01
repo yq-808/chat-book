@@ -309,13 +309,13 @@ export function buildListenPrompt(
 
   if (safeDisliked.length > 0) {
     contextSections.push(
-      `Less-favored recent openers (gently lean away from identical phrasing or framing without over-correcting):\n${safeDisliked.map((o) => `- ${o}`).join("\n")}`
+      `Topics shifted past quickly — lightly lean away from identical framing without hard-banning:\n${safeDisliked.map((o) => `- ${o}`).join("\n")}`
     );
   }
 
   if (safeCooldown.length > 0) {
     contextSections.push(
-      `Recently liked openers on gentle rest (the holder liked this feel, so draw subtle inspiration from the mood rather than repeating these right away):\n${safeCooldown.map((o) => `- ${o}`).join("\n")}`
+      `Topics where the table paused and talked — draw subtle mood inspiration without repeating them right away:\n${safeCooldown.map((o) => `- ${o}`).join("\n")}`
     );
   }
 

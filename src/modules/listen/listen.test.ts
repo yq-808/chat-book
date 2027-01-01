@@ -164,8 +164,9 @@ test("sanitizes persona (incl. styleTags & avoidedStyles) and encodes balanced e
   assert.match(prompt, /preferred styles=Warm-ups, Playful/);
   assert.match(prompt, /Lightly dial back \(do not hard-ban\) these less-favored themes: Work Politics/);
   assert.match(prompt, /Lightly dial back \(do not hard-ban\) these less-favored opener styles:/);
+  assert.match(prompt, /Topics shifted past quickly — lightly lean away from identical framing without hard-banning:/i);
   assert.match(prompt, /What do you do all day at work\?/);
-  assert.match(prompt, /draw subtle inspiration from the mood rather than repeating these right away/i);
+  assert.match(prompt, /Topics where the table paused and talked — draw subtle mood inspiration without repeating them right away:/i);
   assert.match(prompt, /If you had a free year anywhere, where would you live\?/);
 });
 

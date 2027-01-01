@@ -69,6 +69,8 @@ interface StoredListenState {
   aiBank?: Array<{ ref: string; topic: { opener: string } }>;
   aiMeta?: Record<string, string>;
   ambientCues?: Array<{ heard: string; at: string }>;
+  feedback?: Record<string, { ref: string; kind: "like" | "dislike"; opener?: string }>;
+  likedCooldowns?: Record<string, { ref: string; opener?: string }>;
 }
 
 async function readStoredListenState(page: Page): Promise<StoredListenState | null> {
@@ -752,10 +754,21 @@ test("(f) explicit mic denial degrades 100% silently with zero .mic-hint, zero .
   expect(consoleErrors).toEqual([]);
 });
 
-test("(g) suspended AudioContext fails open before tap and visibilitychange pauses/resumes cleanly", async ({
+test("(g) suspended AudioContext fails open without false quiet-room engagement (B-P0-1) and visibilitychange pauses/resumes cleanly", async ({
   page,
 }) => {
   const { pageErrors, consoleErrors } = trackErrors(page);
+  await page.addInitScript(() => {
+    const g = globalThis as unknown as {
+      __CHATBOOK_STORE_CONFIG__?: Record<string, number>;
+    };
+    g.__CHATBOOK_STORE_CONFIG__ = {
+      ...(g.__CHATBOOK_STORE_CONFIG__ ?? {}),
+      quickSkipMaxMs: 60,
+      engageWithAudioMinMs: 220,
+      engageMinMs: 60_000,
+    };
+  });
   await mockStatus(page);
   await installFakeMic(page, {
     initialSpeech: false,
@@ -763,8 +776,24 @@ test("(g) suspended AudioContext fails open before tap and visibilitychange paus
     initialAudioContextState: "suspended",
   });
 
+  let allowNonQuiet = false;
+  let quietSuggestCount = 0;
   let suggestCount = 0;
   await page.route("**/api/listen/suggest", (route) => {
+    if (!allowNonQuiet) {
+      quietSuggestCount += 1;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          heard: "Quiet room",
+          language: "en",
+          quiet: true,
+          cards: [],
+          model: "gemini-3.5-flash-lite",
+        }),
+      });
+    }
     suggestCount += 1;
     return route.fulfill({
       status: 200,
@@ -781,12 +810,28 @@ test("(g) suspended AudioContext fails open before tap and visibilitychange paus
 
   await page.goto("/");
   await expect(page.locator(".topic .opener")).toContainText("FIXTURE");
+  // Fail-open unmeasured window returning quiet:true MUST NOT mark speech detected or settle false like (B-P0-1).
+  await expect.poll(() => quietSuggestCount, { timeout: 5_000 }).toBeGreaterThanOrEqual(1);
+  await page.waitForTimeout(300);
+  expect(Object.keys((await readStoredListenState(page))?.feedback ?? {})).toHaveLength(0);
+
+  // Once server confirms real speech (quiet:false + cards) under fail-open, suggestions ingest and audio+dwell settles like.
+  allowNonQuiet = true;
   await expect.poll(() => suggestCount, { timeout: 5_000 }).toBeGreaterThanOrEqual(1);
   await expect
     .poll(async () => (await readStoredListenState(page))?.aiBank?.length ?? 0, {
       timeout: 3_000,
     })
     .toBeGreaterThanOrEqual(1);
+  await expect
+    .poll(
+      async () =>
+        Object.values((await readStoredListenState(page))?.feedback ?? {}).some(
+          (f) => f.kind === "like"
+        ),
+      { timeout: 3_000 }
+    )
+    .toBe(true);
 
   await page.evaluate(() => {
     interface EventCtor {
@@ -863,11 +908,23 @@ test("(h) slow (>=350ms) prompt dismissal when Permissions API is unknown classi
   expect(consoleErrors).toEqual([]);
 });
 
-test("(i) buffers incoming ambient suggestions while an active drag is held and flushes immediately on window blur (A-P2-1 / B-P2-4)", async ({
+test("(i) pauses dwell while setInteractionLocked(true) during active vertical drag, buffers incoming ambient suggestions until window blur, and settles audio+dwell engagement after unlock (B-P1-1, C-P1-3)", async ({
   page,
   isMobile,
 }) => {
   const { pageErrors, consoleErrors } = trackErrors(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() => {
+    const g = globalThis as unknown as {
+      __CHATBOOK_STORE_CONFIG__?: Record<string, number>;
+    };
+    g.__CHATBOOK_STORE_CONFIG__ = {
+      ...(g.__CHATBOOK_STORE_CONFIG__ ?? {}),
+      quickSkipMaxMs: 60,
+      engageWithAudioMinMs: 1_800,
+      engageMinMs: 60_000,
+    };
+  });
   await mockStatus(page);
   await installFakeMic(page, { initialSpeech: false });
 
@@ -892,10 +949,10 @@ test("(i) buffers incoming ambient suggestions while an active drag is held and 
   );
   await page.goto("/");
   await catalogReady;
-  const initialOpener = await page.locator(".topic .opener").innerText();
+  const initialOpener = (await page.locator(".topic .opener").innerText()).trim();
   expect(initialOpener).toContain("FIXTURE");
 
-  // Begin and hold an active horizontal drag without lifting.
+  // Immediately begin and hold an active vertical upward drag (well before engageWithAudioMinMs = 1800ms).
   const box = await page.locator(".pick-card").boundingBox();
   expect(box).not.toBeNull();
   const startX = Math.round(box!.x + box!.width / 2);
@@ -935,17 +992,17 @@ test("(i) buffers incoming ambient suggestions while an active drag is held and 
           target.dispatchEvent(ev);
         };
         fire("touchstart", sx, sy);
-        fire("touchmove", sx + 48, sy);
+        fire("touchmove", sx, sy - 48);
       },
       { sx: startX, sy: startY }
     );
   } else {
     await page.mouse.move(startX, startY);
     await page.mouse.down();
-    await page.mouse.move(startX + 48, startY, { steps: 3 });
+    await page.mouse.move(startX, startY - 48, { steps: 3 });
   }
 
-  // Deliver an ambient suggestion while dragRef.current !== null (waiter registered first).
+  // Deliver an ambient suggestion while dragRef.current !== null (interactionLocked === true).
   const dragSuggestRes = page.waitForResponse(
     (res) => res.url().includes("/api/listen/suggest") && res.status() === 200
   );
@@ -962,14 +1019,21 @@ test("(i) buffers incoming ambient suggestions while an active drag is held and 
   });
   expect(suggestCount).toBeGreaterThanOrEqual(1);
 
-  // Active sheet and aiBank must stay unchanged mid-drag while suggestion sits in bufferedAmbient.
-  await page.waitForTimeout(100);
+  // Hold drag for 1,900ms (> 1,800ms in wall time): setInteractionLocked(true) MUST keep dwell paused,
+  // so like has NOT settled mid-drag and incoming AI cards remain buffered!
+  await page.waitForTimeout(1_900);
   await expect(page.locator(".topic .opener")).toHaveText(initialOpener);
+  const midDragState = await readStoredListenState(page);
   expect(
-    (await readStoredListenState(page))?.aiBank?.some((c) => c.ref === "ai:blur-flush-1") ?? false
+    Object.values(midDragState?.feedback ?? {}).some(
+      (f) => f.kind === "like" && f.opener === initialOpener
+    )
+  ).toBe(false);
+  expect(
+    midDragState?.aiBank?.some((c) => c.ref === "ai:blur-flush-1") ?? false
   ).toBe(false);
 
-  // Window blur cancels the active drag AND flushes bufferedAmbient silently into aiBank (no auto-flip!).
+  // Window blur cancels the active drag (unlocking & resuming dwell) AND flushes bufferedAmbient into aiBank.
   await page.evaluate(() => {
     interface EventCtor {
       new (type: string): unknown;
@@ -990,6 +1054,20 @@ test("(i) buffers incoming ambient suggestions while an active drag is held and 
       async () =>
         (await readStoredListenState(page))?.aiBank?.some((c) => c.ref === "ai:blur-flush-1") ??
         false,
+      { timeout: 3_000 }
+    )
+    .toBe(true);
+
+  // Now dwell unlocked past engageWithAudioMinMs (1,800ms) and advance -> settles implicit like on initialOpener!
+  await page.waitForTimeout(1_850);
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator(".topic .opener")).not.toHaveText(initialOpener);
+  await expect
+    .poll(
+      async () =>
+        Object.values((await readStoredListenState(page))?.feedback ?? {}).some(
+          (f) => f.kind === "like" && f.opener === initialOpener
+        ),
       { timeout: 3_000 }
     )
     .toBe(true);

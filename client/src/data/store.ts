@@ -4,9 +4,10 @@
 // single-flight connectivity coordinator (`online | degraded | probing | auth_paused`)
 // with AWS Full-Jitter exponential backoff + wake probes, online `/api/catalog`
 // hydration, offline-first deck drawing + pre-staged next-sheet underlay peek,
-// 👍/👎 feedback & persona inference, ambient AI suggestion ingestion, and
-// durable `/api/feedback/sync` outbox replay (poison-pill isolation, 401 auth
-// pause, and `keepalive: true` flush on `visibilitychange(hidden)` / `pagehide`).
+// implicit visible-dwell + live room-audio engagement steering & persona inference,
+// ambient AI suggestion ingestion, and durable `/api/feedback/sync` outbox replay
+// (poison-pill isolation, 401 auth pause, and `keepalive: true` flush on
+// `visibilitychange(hidden)` / `pagehide`).
 
 import {
   getCatalog as apiGetCatalog,
@@ -32,6 +33,7 @@ import type {
   Tone,
   TopicCard,
 } from "../lib/types";
+import { classifyCardDwell, type DwellThresholds } from "./dwell";
 import { BUNDLED_FALLBACK_CATALOG, isBundledFallbackRef } from "./fallbackCatalog";
 import { EMPTY_PERSONA, inferUserPersona } from "./persona";
 import {
@@ -113,6 +115,38 @@ export interface CreateChatBookStoreDeps {
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (id: ReturnType<typeof setTimeout>) => void;
   attachWindowEvents?: boolean;
+  quickSkipMaxMs?: number;
+  engageMinMs?: number;
+  engageWithAudioMinMs?: number;
+}
+
+interface ChatBookStoreWindowConfig {
+  quickSkipMaxMs?: number;
+  engageMinMs?: number;
+  engageWithAudioMinMs?: number;
+}
+
+function readWindowDwellConfig(): DwellThresholds {
+  const g = globalThis as unknown as {
+    window?: { __CHATBOOK_STORE_CONFIG__?: ChatBookStoreWindowConfig };
+  };
+  const cfg = g.window?.__CHATBOOK_STORE_CONFIG__;
+  if (!cfg || typeof cfg !== "object") return {};
+  return {
+    quickSkipMaxMs:
+      typeof cfg.quickSkipMaxMs === "number" && Number.isFinite(cfg.quickSkipMaxMs)
+        ? cfg.quickSkipMaxMs
+        : undefined,
+    engageMinMs:
+      typeof cfg.engageMinMs === "number" && Number.isFinite(cfg.engageMinMs)
+        ? cfg.engageMinMs
+        : undefined,
+    engageWithAudioMinMs:
+      typeof cfg.engageWithAudioMinMs === "number" &&
+      Number.isFinite(cfg.engageWithAudioMinMs)
+        ? cfg.engageWithAudioMinMs
+        : undefined,
+  };
 }
 
 function sanitizePickView(view: PickView): PickView {
@@ -294,6 +328,12 @@ export function createChatBookStore(
   const shownSyncDebounceMs =
     deps.shownSyncDebounceMs ?? DEFAULT_SHOWN_SYNC_DEBOUNCE_MS;
   const now = deps.now ?? (() => Date.now());
+  const dwellNow =
+    deps.now ??
+    (typeof performance !== "undefined" &&
+    typeof performance.now === "function"
+      ? () => performance.now()
+      : () => Date.now());
   const random = deps.random ?? (() => Math.random());
   const idFactory =
     deps.idFactory ??
@@ -359,6 +399,75 @@ export function createChatBookStore(
 
   function isDocumentHidden(): boolean {
     return typeof document !== "undefined" && Boolean(document.hidden);
+  }
+
+  let documentVisible = !isDocumentHidden();
+  let dwellCardRef: string | null = null;
+  let dwellAccumMs = 0;
+  let dwellResumeAtMs: number | null = null;
+  let dwellAudioHeard = false;
+  let dwellSettledRef: string | null = null;
+
+  function getDwellThresholds(): DwellThresholds {
+    const win = readWindowDwellConfig();
+    return {
+      quickSkipMaxMs: deps.quickSkipMaxMs ?? win.quickSkipMaxMs,
+      engageMinMs: deps.engageMinMs ?? win.engageMinMs,
+      engageWithAudioMinMs:
+        deps.engageWithAudioMinMs ?? win.engageWithAudioMinMs,
+    };
+  }
+
+  function currentDwellVisibleMs(): number {
+    const runningMs =
+      dwellResumeAtMs !== null ? Math.max(0, dwellNow() - dwellResumeAtMs) : 0;
+    return dwellAccumMs + runningMs;
+  }
+
+  function pauseDwell(): void {
+    if (dwellResumeAtMs !== null) {
+      dwellAccumMs += Math.max(0, dwellNow() - dwellResumeAtMs);
+      dwellResumeAtMs = null;
+    }
+  }
+
+  function resumeDwellIfActive(): void {
+    if (
+      !documentVisible ||
+      interactionLocked ||
+      !dwellCardRef ||
+      dwellSettledRef === dwellCardRef
+    ) {
+      return;
+    }
+    const current = deck.at >= 0 ? deck.cards[deck.at]?.card ?? null : null;
+    if (!current || current.ref !== dwellCardRef) return;
+    if (deck.at !== deck.cards.length - 1) return;
+    if (dwellResumeAtMs === null) {
+      dwellResumeAtMs = dwellNow();
+    }
+  }
+
+  function beginDwellForLead(
+    card: TopicCard | null | undefined,
+    options?: { startPaused?: boolean }
+  ): void {
+    if (!card) {
+      dwellCardRef = null;
+      dwellAccumMs = 0;
+      dwellResumeAtMs = null;
+      dwellAudioHeard = false;
+      dwellSettledRef = null;
+      return;
+    }
+    dwellCardRef = card.ref;
+    dwellAccumMs = 0;
+    dwellAudioHeard = false;
+    dwellSettledRef = null;
+    dwellResumeAtMs =
+      documentVisible && !interactionLocked && !options?.startPaused
+        ? dwellNow()
+        : null;
   }
 
   function getEffectivePool(): TopicCard[] {
@@ -808,6 +917,7 @@ export function createChatBookStore(
         ? nextAt
         : Math.max(Math.max(0, deck.furthestAt - drop), nextAt),
     };
+    beginDwellForLead(decoratedCard);
     return true;
   }
 
@@ -857,6 +967,16 @@ export function createChatBookStore(
     };
     if (activeRemoved || deck.cards.length === 0 || deck.at < 0) {
       dealLocalIntoDeck(tone, cleaned.length === 0);
+    } else {
+      const leadCard =
+        deck.cards.length > 0
+          ? deck.cards[deck.cards.length - 1]?.card ?? null
+          : null;
+      if ((leadCard?.ref ?? null) !== dwellCardRef) {
+        beginDwellForLead(leadCard, {
+          startPaused: deck.at !== deck.cards.length - 1,
+        });
+      }
     }
   }
 
@@ -1015,6 +1135,13 @@ export function createChatBookStore(
         if (visible) {
           markCardDisplayed(visible, false);
         }
+        const leadCard =
+          deck.cards.length > 0
+            ? deck.cards[deck.cards.length - 1]?.card ?? null
+            : null;
+        beginDwellForLead(leadCard, {
+          startPaused: deck.at !== deck.cards.length - 1,
+        });
       }
     }
 
@@ -1151,7 +1278,9 @@ export function createChatBookStore(
     setOnline(false);
   };
   const onVisibilityChange = (): void => {
-    if (isDocumentHidden()) {
+    const hidden = isDocumentHidden();
+    setDocumentVisible(!hidden);
+    if (hidden) {
       clearReconnectTimer();
       triggerKeepaliveFlushOnHide();
       return;
@@ -1159,9 +1288,11 @@ export function createChatBookStore(
     scheduleDebouncedProbe(true);
   };
   const onPageShow = (): void => {
+    setDocumentVisible(!isDocumentHidden());
     scheduleDebouncedProbe(true);
   };
   const onPageHide = (): void => {
+    setDocumentVisible(false);
     clearReconnectTimer();
     triggerKeepaliveFlushOnHide();
   };
@@ -1379,6 +1510,7 @@ export function createChatBookStore(
             markCardDisplayed(view.card, true);
           }
           deck = { cards: [view], at: 0, furthestAt: 0 };
+          beginDwellForLead(view.card);
           waiting = false;
           error = null;
           persist();
@@ -1450,6 +1582,7 @@ export function createChatBookStore(
         at: nextAt,
         furthestAt: Math.max(deck.furthestAt, nextAt),
       };
+      beginDwellForLead(next.card);
       error = null;
       persist();
     } catch (err) {
@@ -1469,6 +1602,47 @@ export function createChatBookStore(
     }
   }
 
+  function recordImplicitFeedbackPreservingStaged(
+    card: TopicCard,
+    kind: FeedbackKind
+  ): void {
+    const savedStaged =
+      stagedLead && stagedLead.forRef === card.ref && stagedLead.tone === tone
+        ? stagedLead
+        : null;
+    setFeedback(card, kind);
+    if (savedStaged) {
+      stagedLead = savedStaged;
+    }
+  }
+
+  function setDocumentVisible(visible: boolean): void {
+    const nextVisible = Boolean(visible);
+    if (nextVisible === documentVisible) return;
+    documentVisible = nextVisible;
+    if (!documentVisible) {
+      pauseDwell();
+    } else {
+      resumeDwellIfActive();
+    }
+  }
+
+  function recordAmbientSpeech(): void {
+    const current = deck.at >= 0 ? deck.cards[deck.at]?.card ?? null : null;
+    if (!current || deck.at !== deck.cards.length - 1) return;
+    if (dwellCardRef !== current.ref) return;
+    dwellAudioHeard = true;
+    if (dwellSettledRef === current.ref) return;
+    if (
+      classifyCardDwell(currentDwellVisibleMs(), true, getDwellThresholds()) ===
+      "engage"
+    ) {
+      pauseDwell();
+      dwellSettledRef = current.ref;
+      recordImplicitFeedbackPreservingStaged(current, "like");
+    }
+  }
+
   async function goForward(): Promise<void> {
     if (deck.at < deck.cards.length - 1) {
       const nextAt = deck.at + 1;
@@ -1483,14 +1657,42 @@ export function createChatBookStore(
         markCardDisplayed(revealed, true);
         persist();
       }
+      if (nextAt === deck.cards.length - 1) {
+        resumeDwellIfActive();
+      }
       emit();
       return;
+    }
+    const departing = deck.at >= 0 ? deck.cards[deck.at]?.card ?? null : null;
+    if (
+      departing &&
+      dwellCardRef === departing.ref &&
+      dwellSettledRef !== departing.ref
+    ) {
+      const elapsedVisibleMs = currentDwellVisibleMs();
+      pauseDwell();
+      dwellSettledRef = departing.ref;
+      const signal = classifyCardDwell(
+        elapsedVisibleMs,
+        dwellAudioHeard,
+        getDwellThresholds()
+      );
+      if (signal === "engage") {
+        recordImplicitFeedbackPreservingStaged(departing, "like");
+      } else if (signal === "skip") {
+        recordImplicitFeedbackPreservingStaged(departing, "dislike");
+      }
     }
     await drawNext();
   }
 
+  async function advanceWithDwell(): Promise<void> {
+    return goForward();
+  }
+
   function goBack(): void {
     if (deck.at <= 0) return;
+    pauseDwell();
     const nextAt = Math.max(0, deck.at - 1);
     deck = {
       ...deck,
@@ -1516,6 +1718,7 @@ export function createChatBookStore(
     }
 
     deck = { cards: [], at: -1, furthestAt: -1 };
+    beginDwellForLead(null);
     if (!online) {
       persist();
       emit();
@@ -1534,6 +1737,7 @@ export function createChatBookStore(
         markCardDisplayed(next.card, true);
       }
       deck = { cards: [next], at: 0, furthestAt: 0 };
+      beginDwellForLead(next.card);
     } catch (err) {
       if (destroyed || seq !== dealSeq) return;
       if (isAuthError(err)) {
@@ -1557,6 +1761,10 @@ export function createChatBookStore(
     kind: FeedbackKind,
     opts?: SubmitFeedbackOptions
   ): SubmitFeedbackResult {
+    if (dwellCardRef === card.ref) {
+      pauseDwell();
+      dwellSettledRef = card.ref;
+    }
     const currentKind =
       persisted.feedback[card.ref]?.kind ??
       (card.liked ? "like" : card.disliked ? "dislike" : null);
@@ -1796,6 +2004,7 @@ export function createChatBookStore(
           at: 0,
           furthestAt: 0,
         };
+        beginDwellForLead(decorated);
         sessionSeen = [
           decorated.ref,
           ...sessionSeen.filter((ref) => ref !== decorated.ref),
@@ -2179,6 +2388,7 @@ export function createChatBookStore(
     ) {
       fallbackActive = false;
       deck = { cards: [], at: -1, furthestAt: -1 };
+      beginDwellForLead(null);
       stagedLead = null;
       sessionSeen = [];
       persisted.drawCounter = 0;
@@ -2209,7 +2419,13 @@ export function createChatBookStore(
   }
 
   function setInteractionLocked(locked: boolean): void {
+    const wasLocked = interactionLocked;
     interactionLocked = locked;
+    if (locked && !wasLocked) {
+      pauseDwell();
+    } else if (!locked && wasLocked) {
+      resumeDwellIfActive();
+    }
     if (!locked && pendingStagedInvalidation && !destroyed) {
       pendingStagedInvalidation = false;
       stagedLead = null;
@@ -2267,5 +2483,8 @@ export function createChatBookStore(
     reportAuthPaused: markAuthPaused,
     probeReconnect,
     setInteractionLocked,
+    setDocumentVisible,
+    recordAmbientSpeech,
+    advanceWithDwell,
   };
 }

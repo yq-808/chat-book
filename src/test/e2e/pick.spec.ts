@@ -1,7 +1,7 @@
 /**
- * The front door: pure full-screen movable paper sheet, zero buttons/links/tags/small text,
- * single opener only (no follow-up lines), randomized non-repeating opens, and silent background
- * data updates across keyboard deck navigation.
+ * The front door: pure full-screen movable paper sheet, zero buttons/links/stamps/tags/small text,
+ * single opener only (no follow-up lines), randomized non-repeating opens, neutral keyboard
+ * navigation, and implicit visible-dwell background steering.
  */
 
 import { expect, test, type Page } from "@playwright/test";
@@ -12,6 +12,10 @@ interface StoredState {
   likedCooldowns?: Record<string, { ref: string; opener?: string }>;
   shown?: Record<string, string>;
 }
+
+declare const document: {
+  body: { textContent: string | null };
+};
 
 async function opener(page: Page): Promise<string> {
   const text = await page.locator(".topic .opener").innerText();
@@ -36,7 +40,7 @@ async function nextLanded(page: Page): Promise<void> {
   await expect(page.locator(".topic .opener")).not.toHaveText(before);
 }
 
-test("opening the app deals an English full-screen paper sheet immediately with zero buttons, links, or small text", async ({
+test("opening the app deals an English full-screen paper sheet immediately with zero buttons, links, stamps, or small text", async ({
   page,
 }) => {
   await isolateTestState(page);
@@ -53,6 +57,7 @@ test("opening the app deals an English full-screen paper sheet immediately with 
     ".card-actions",
     ".strip",
     ".swipe-hint",
+    ".swipe-stamp",
     ".pick-count",
     ".persona-bar",
     ".persona-reset",
@@ -67,17 +72,25 @@ test("opening the app deals an English full-screen paper sheet immediately with 
   ]) {
     await expect(page.locator(sel)).toHaveCount(0);
   }
+
+  const hasThumbs = await page.evaluate(() => {
+    const text = document.body.textContent ?? "";
+    return text.includes("\u{1F44D}") || text.includes("\u{1F44E}");
+  });
+  expect(hasThumbs).toBe(false);
 });
 
 test("renders only the single opener with zero follow-up small lines across cards", async ({
   page,
 }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await isolateTestState(page);
   await page.goto("/");
   await expect(page.locator(".topic .opener")).toBeVisible();
   for (let i = 0; i < 4; i += 1) {
     await expect(page.locator(".topic .next")).toHaveCount(0);
     await expect(page.locator(".underlay-next")).toHaveCount(0);
+    await expect(page.locator(".swipe-stamp")).toHaveCount(0);
     await nextLanded(page);
   }
 });
@@ -120,10 +133,14 @@ test("records shown topics per user, honors server-hydrated shown history, and d
   expect(seenOpeners.size).toBe(4);
 });
 
-test("ArrowDown, ArrowUp, Backspace, and Space navigate deck history neutrally without recording feedback", async ({
+test("ArrowDown, Space, and ArrowRight shift up to next sheet while ArrowUp, Backspace, and ArrowLeft navigate back neutrally", async ({
   page,
 }) => {
-  const { syncedEvents } = await isolateTestState(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const { syncedEvents } = await isolateTestState(page, {
+    quickSkipMaxMs: 0,
+    engageMinMs: 60_000,
+  });
   const catalogReady = page.waitForResponse(
     (res) => res.url().includes("/api/catalog") && res.status() === 200
   );
@@ -131,21 +148,32 @@ test("ArrowDown, ArrowUp, Backspace, and Space navigate deck history neutrally w
   await catalogReady;
 
   const first = await opener(page);
-  // Back at front of deck stays on first card.
+  // Back keys at front of deck stay on first card.
   await page.keyboard.press("ArrowUp");
   await expect(page.locator(".topic .opener")).toHaveText(first);
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.locator(".topic .opener")).toHaveText(first);
 
-  await nextLanded(page);
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator(".topic .opener")).not.toHaveText(first);
   const second = await opener(page);
-  expect(second).not.toBe(first);
-
-  await page.keyboard.press("ArrowUp");
-  await expect(page.locator(".topic .opener")).toHaveText(first);
 
   await page.keyboard.press("Space");
-  await expect(page.locator(".topic .opener")).toHaveText(second);
+  await expect(page.locator(".topic .opener")).not.toHaveText(second);
+  const third = await opener(page);
+
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator(".topic .opener")).not.toHaveText(third);
+  const fourth = await opener(page);
+  expect(new Set([first, second, third, fourth]).size).toBe(4);
+
+  await page.keyboard.press("ArrowUp");
+  await expect(page.locator(".topic .opener")).toHaveText(third);
 
   await page.keyboard.press("Backspace");
+  await expect(page.locator(".topic .opener")).toHaveText(second);
+
+  await page.keyboard.press("ArrowLeft");
   await expect(page.locator(".topic .opener")).toHaveText(first);
 
   const stored = await readStoredState(page);
@@ -153,68 +181,58 @@ test("ArrowDown, ArrowUp, Backspace, and Space navigate deck history neutrally w
   expect(syncedEvents.filter((e) => e.kind !== "shown")).toHaveLength(0);
 });
 
-test("ArrowRight likes and advances idempotently in background state and sync", async ({
+test("records implicit quick-skip vs sustained visible dwell silently in background state and sync without explicit like/unlike UI", async ({
   page,
 }) => {
-  const { syncedEvents } = await isolateTestState(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const { syncedEvents } = await isolateTestState(page, {
+    quickSkipMaxMs: 650,
+    engageMinMs: 1_050,
+    engageWithAudioMinMs: 750,
+  });
   const catalogReady = page.waitForResponse(
     (res) => res.url().includes("/api/catalog") && res.status() === 200
   );
   await page.goto("/");
   await catalogReady;
 
-  const likedOpener = (await opener(page)).trim();
+  // 1) Quick-skip (< 650ms) records implicit soft-skip (`dislike`) silently.
+  const skippedOpener = (await opener(page)).trim();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator(".topic .opener")).not.toHaveText(skippedOpener);
+  await expect.poll(() => syncedEvents.filter((e) => e.kind === "dislike").length).toBe(1);
+
+  // 2) Sustained visible dwell (>= 1050ms) records implicit positive engagement (`like` + cooldown) silently.
+  const engagedOpener = (await opener(page)).trim();
+  await page.waitForTimeout(1_180);
   await page.keyboard.press("ArrowRight");
-  await expect(page.locator(".topic .opener")).not.toHaveText(likedOpener);
+  await expect(page.locator(".topic .opener")).not.toHaveText(engagedOpener);
   await expect.poll(() => syncedEvents.filter((e) => e.kind === "like").length).toBe(1);
 
   const stored = await readStoredState(page);
   expect(
     Object.values(stored?.feedback ?? {}).some(
-      (f) => f.kind === "like" && f.opener === likedOpener
+      (f) => f.kind === "dislike" && f.opener === skippedOpener
     )
   ).toBe(true);
-  expect(
-    Object.values(stored?.likedCooldowns ?? {}).some((c) => c.opener === likedOpener)
-  ).toBe(true);
-
-  await page.keyboard.press("ArrowUp");
-  await expect(page.locator(".topic .opener")).toHaveText(likedOpener);
-  await expect(page.locator(".topic .status-pill")).toHaveCount(0);
-
-  // Repeat ArrowRight on the already-liked card stays liked without duplicate sync ops.
-  await page.keyboard.press("ArrowRight");
-  await expect(page.locator(".topic .opener")).not.toHaveText(likedOpener);
-  expect(syncedEvents.filter((e) => e.kind === "like")).toHaveLength(1);
-});
-
-test("ArrowLeft passes, persists dislike silently, and moves cleanly through unseen cards", async ({
-  page,
-}) => {
-  const { syncedEvents } = await isolateTestState(page);
-  const catalogReady = page.waitForResponse(
-    (res) => res.url().includes("/api/catalog") && res.status() === 200
-  );
-  await page.goto("/");
-  await catalogReady;
-
-  const dislikedOpener = (await opener(page)).trim();
-  await page.keyboard.press("ArrowLeft");
-  await expect(page.locator(".topic .opener")).not.toHaveText(dislikedOpener);
-  await expect.poll(() => syncedEvents.filter((e) => e.kind === "dislike").length).toBe(1);
-
-  const stored = await readStoredState(page);
   expect(
     Object.values(stored?.feedback ?? {}).some(
-      (f) => f.kind === "dislike" && f.opener === dislikedOpener
+      (f) => f.kind === "like" && f.opener === engagedOpener
     )
   ).toBe(true);
+  expect(
+    Object.values(stored?.likedCooldowns ?? {}).some((c) => c.opener === engagedOpener)
+  ).toBe(true);
 
-  for (let i = 0; i < 4; i += 1) {
-    const current = (await page.locator(".topic .opener").innerText()).trim();
-    expect(current).not.toBe(dislikedOpener);
-    await page.keyboard.press("ArrowDown");
-    await expect(page.locator(".topic .opener")).not.toHaveText(current);
-  }
-  expect((await page.locator(".topic .opener").innerText()).trim()).not.toBe(dislikedOpener);
+  // 3) Walking back via ArrowLeft / ArrowUp shows zero status pill and never emits skip on the active card or historical revisit.
+  const thirdOpener = (await opener(page)).trim();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.locator(".topic .opener")).toHaveText(engagedOpener);
+  await expect(page.locator(".topic .status-pill")).toHaveCount(0);
+  await expect(page.locator(".swipe-stamp")).toHaveCount(0);
+
+  await page.keyboard.press("Space");
+  await expect(page.locator(".topic .opener")).toHaveText(thirdOpener);
+  expect(syncedEvents.filter((e) => e.kind === "dislike")).toHaveLength(1);
+  expect(syncedEvents.filter((e) => e.kind === "like")).toHaveLength(1);
 });

@@ -4,12 +4,12 @@ Something to say when the table goes quiet.
 
 Open it and the entire screen is a warm sheet of writing paper (`100vw × 100dvh`)
 with a single English sentence already written on it — not a subject like
-"travel", and not a card framed by borders, tags, buttons, or small print, just
-one sentence you can read out to a group. Swipe **right** to like (`👍`) and
-slide to the next sheet, or **left** to pass (`👎`) and slide to the next
-sheet — the entire sheet of paper moves 1:1 with your thumb, tilts gently,
-casts a subtle paper-edge shadow to reveal the real upcoming sheet of
-ink-on-paper pre-staged underneath, and flies aside seamlessly.
+"travel", and not a card framed by borders, tags, buttons, stamps, or small
+print, just one sentence you can read out to a group. Swipe **up** and the
+entire sheet of paper shifts 1:1 upward with your thumb, casts a subtle
+bottom-edge shadow over the real upcoming sheet of ink-on-paper pre-staged
+underneath, and glides cleanly off the top of the screen; swipe **down** to
+bring back the previous sheet.
 
 ```
   Anything from this week that's still
@@ -17,31 +17,51 @@ ink-on-paper pre-staged underneath, and flies aside seamlessly.
 ```
 
 Pure paper and crisp ink, and that is the whole screen: zero buttons, zero
-links, zero headers, zero topic labels or badges, zero instructions, zero
-follow-up small text. Swipe right or left anywhere on the sheet (with a `24px`
-screen-edge guard on `.pick-card`, `touch-action: pan-y`, and
-`overscroll-behavior: none` so iOS Safari's edge Back/Forward swipe stays
-untouched without rubber-band bounce), while every data update runs silently in
-the background.
+links, zero headers, zero like/unlike icons or stamps, zero topic labels or
+badges, zero instructions, zero follow-up small text. Swipe up or down anywhere
+on the sheet (with a `24px` screen-edge guard on `.pick-card`,
+`touch-action: pan-x`, and `overscroll-behavior: none` so iOS Safari's edge
+Back/Forward swipe stays untouched without rubber-band bounce), while every data
+update runs silently in the background.
+
+There is no explicit like or unlike button and no left/right rating gesture.
+Instead, Chat Book steers silently from **how long a sheet stays visibly on the
+table and what it hears in the room**:
+
+- **Shifted past quickly (`< 3.5s` visible, no room speech)**: softly attenuates
+  that opener (and closely phrased variants) in the background without ever
+  hard-banning a topic.
+- **Read and moved on (`3.5s–14s` visible, no room speech)**: completely neutral
+  — zero artificial taste drift.
+- **Paused to talk (`>= 14s` visible reading, or `>= 8s` visible reading with
+  live room speech detected)**: records positive engagement silently, resting
+  that specific topic right away and smoothly tilting future draws toward
+  matching conversational styles. Locking your phone or backgrounding the tab
+  pauses the visible stopwatch immediately so an idle screen never counts as
+  engagement, and swiping back (`goBack`) never triggers a skip.
 
 When `GEMINI_API_KEY` is configured, Chat Book listens continuously in the
 background with no Listen button and no status banner. Silent windows are
 skipped locally, quiet rooms leave the screen alone, and fresh ideas never
 auto-turn the visible sheet or hijack the next fixed 2–3 swipes. Instead,
-ambient audio exerts a **continuous, subtle, laterally divergent undercurrent**
-over time: Gemini avoids re-asking about the exact topic already on the table
-(jumping at least 2 of 3 suggestions into fresh life domains and keeping the
-3rd an oblique two-hop leap), incoming English cards blend into the unified
-background pool with smooth recency decay and a soft probabilistic share cap
-(`<= 20%` baseline, damped back-to-back), and decaying room cues gently nudge
-overlapping seed cards slightly down (`0.78x–1.0x`) so upcoming topics keep
-branching into fresh territory. Every generated topic (`opener` and `heard`) is
-written in **natural, idiomatic spoken English** regardless of what language is
-spoken at the table, with defensive non-English/CJK filtering and automatic
-`localStorage` migration purging any legacy cached non-English cards.
+ambient audio combines with visible dwell engagement to exert a **continuous,
+subtle, laterally divergent undercurrent** over time: Gemini draws subtle mood
+inspiration from topics where the table paused and talked while leaning gently
+away from framing shifted past quickly, avoids re-asking about the exact topic
+already on the table (jumping at least 2 of 3 suggestions into fresh life
+domains and keeping the 3rd an oblique two-hop leap), folds incoming English
+cards into the unified background pool with smooth recency decay and a soft
+probabilistic share cap (`<= 20%` baseline, damped back-to-back), and lets
+decaying room cues gently nudge overlapping seed cards slightly down
+(`0.78x–1.0x`) so upcoming topics keep branching into fresh territory. Every
+generated topic (`opener` and `heard`) is written in **natural, idiomatic spoken
+English** regardless of what language is spoken at the table, with defensive
+non-English/CJK filtering and automatic `localStorage` migration purging any
+legacy cached non-English cards.
 
-On a laptop you can drag the sheet with a mouse or use the keyboard (`→` like &
-next, `←` pass & next, `↑` or `Backspace` back, `↓` or `Space` neutral next).
+On a laptop you can drag the sheet vertically with a mouse or use the keyboard
+(`↓`, `Space`, or `→` shifts the sheet up to the next topic; `↑`, `Backspace`,
+or `←` brings back the previous sheet).
 
 ## Asked once, of nobody in particular
 
@@ -70,16 +90,17 @@ hash under `marks/shown/<userKey>.json` on the server, synced silently in the
 background) so previously displayed questions stay out of your way until you
 have cycled through the pool, then rotate from the least-recently-shown bucket.
 
-**Silent, non-absolute 👍 / 👎 feedback & style persona** work across every
-sheet (notebook, bundled starter, and AI alike) purely in the background as a
-continuous, subtle drift rather than hard rules. Swiping left (`👎`) moves on
-and softly attenuates that card (and closely phrased variants) rather than
-hard-banning them forever. Swiping right (`👍`) likes the card idempotently
-(going Back and swiping right again keeps it liked without duplicate sync ops),
-rests it gently at low weight right after liking, and smoothly ramps it up to a
-subtle preference over time rather than jumping on a binary cliff. Cumulative
-marks gently tilt a `tanh`-smoothed style profile (`0.65x–1.45x`) in the
-background so fresh themes always remain discoverable.
+**Implicit dwell + room-audio steering & style persona** work across every sheet
+(notebook, bundled starter, and AI alike) purely in the background as a
+continuous, subtle drift rather than hard rules. Shifting past a sheet quickly
+(`< 3.5s` without room speech) softly attenuates that card (`0.22x`) and closely
+phrased variants (`0.48x`) rather than banning them forever. Pausing to talk
+about a sheet (`>= 14s` visible dwell, or `>= 8s` visible dwell when room speech
+is detected) records positive engagement idempotently, rests that topic gently
+at low weight right away (`0.18x`), and smoothly ramps it back up (`1.42x`) over
+time rather than jumping on a binary cliff. Cumulative implicit signals gently
+tilt a `tanh`-smoothed style profile (`0.65x–1.45x`) in the background so fresh
+themes always remain discoverable.
 
 **Imperceptible poor-network, lie-fi, captive-portal & offline resilience.**
 Chat Book is built for basement pubs, subway tunnels, flaky 2G, and hotel or
@@ -109,19 +130,20 @@ airport captive Wi-Fi where `navigator.onLine` lies:
   Spoofed `200 text/html` captive portals and malformed JSON raise typed
   `PoorNetworkError` / `NetworkTimeoutError` classifications.
 - **Single-flight background auto-reconnect & durable outbox (`client/src/data/store.ts`, `client/src/lib/ambient.ts`)**:
-  Store hydration, feedback sync, and ambient listening share one connectivity
-  state machine (`online | degraded | probing | auth_paused`). Any transient
-  network failure pauses ambient mic capture immediately, while `401`/`403` auth
-  errors route through `onAuthPaused` / `store.reportAuthPaused()` with zero
-  background retry polling. Reconnect probes `/api/catalog` with Full-Jitter
-  exponential backoff (`3s -> 60s`, `[min(200ms, 20% * cap), cap]` floor) plus
-  `250ms`-debounced wake probes on `online` (verifying `/api/catalog` before
-  marking online), `visibilitychange`, `pageshow`, and `navigator.connection`
-  `change`. Permanent `4xx` poison-pill events are isolated from the outbox;
-  `visibilitychange(hidden)` / `pagehide` immediately fire a standalone bounded
-  `keepalive: true` (`<= 20` events, `<= 16 KiB`) batch even if a non-keepalive
-  flush is stuck or connectivity is `degraded`, and real connectivity recovery
-  automatically re-checks `getListenStatus()` and replays `pendingSync`.
+  Store hydration, implicit engagement sync, and ambient listening share one
+  connectivity state machine (`online | degraded | probing | auth_paused`). Any
+  transient network failure pauses ambient mic capture immediately, while
+  `401`/`403` auth errors route through `onAuthPaused` / `store.reportAuthPaused()`
+  with zero background retry polling. Reconnect probes `/api/catalog` with
+  Full-Jitter exponential backoff (`3s -> 60s`, `[min(200ms, 20% * cap), cap]`
+  floor) plus `250ms`-debounced wake probes on `online` (verifying
+  `/api/catalog` before marking online), `visibilitychange`, `pageshow`, and
+  `navigator.connection` `change`. Permanent `4xx` poison-pill events are
+  isolated from the outbox; `visibilitychange(hidden)` / `pagehide` immediately
+  fire a standalone bounded `keepalive: true` (`<= 20` events, `<= 16 KiB`)
+  batch even if a non-keepalive flush is stuck or connectivity is `degraded`,
+  and real connectivity recovery automatically re-checks `getListenStatus()` and
+  replays `pendingSync`.
 
 ## Running it
 
@@ -265,8 +287,8 @@ whole site, with the service publicly reachable and the app doing the gating.
 Weaker than IAP, and the reason the choice is deliberate rather than defaulted.
 
 `pnpm push` never uploads `marks/`. Those are written by the deployed app as you
-swipe, so a laptop's copy is always the older one — pushing it would silently
-un-like whatever you liked on your phone this week.
+use it, so a laptop's copy is always the older one — pushing it would silently
+overwrite engagement marks recorded on your phone this week.
 
 A freshly-pushed pack is invisible for up to ten minutes (the read cache). Add
 `?fresh=1` to any URL to drop it immediately.
@@ -300,14 +322,14 @@ Give an S3 access key a policy scoped to that one bucket: `s3:GetObject`,
 deployed copy needs no key at all — its service account is granted
 `objectAdmin` on one bucket and nothing else.
 
-### Like history
+### Engagement history
 
-Every like or un-like transition on a notebook `pack:*` topic appends one
-document to **Firestore** (including when a dislike clears a previous like): who
-swiped it (the IAP-signed-in Google account), the topic reference with its pack
-and topic split out, whether it is now liked or un-liked, and when. Nothing in
-the app reads it back — the picker still weights on `marks/index.json` in the
-bucket. It is a record to do something with later.
+Every implicit engagement or quick-skip transition on a notebook `pack:*` topic
+appends one document to **Firestore** (including when a quick-skip clears a
+previous engagement): who viewed it (the IAP-signed-in Google account), the
+topic reference with its pack and topic split out, its current state, and when.
+Nothing in the app reads it back — the picker still weights on `marks/index.json`
+in the bucket. It is a record to do something with later.
 
 Off unless `FIRESTORE_PROJECT` is set, which means off on a laptop and off in
 the test suite. No SDK here either: it is one authenticated POST against the
@@ -358,8 +380,8 @@ src/
   cli/           argv -> the same module commands
 client/
   public/sw.js   fast-timeout (1.2s) app-shell Service Worker (chat-book-shell-v3, IAP & captive-portal safe)
-  src/data/      pure React-free Data & Auto-Reconnect Layer (store, fallbackCatalog, storage, scheduler, persona)
-  src/pages/     Presentation Layer (Pick.tsx + TopicCard.tsx — full-screen paper sheet, zero fetch/api calls)
+  src/data/      pure React-free Data & Auto-Reconnect Layer (store, dwell, fallbackCatalog, storage, scheduler, persona)
+  src/pages/     Presentation Layer (Pick.tsx + TopicCard.tsx — full-screen vertical paper sheet, zero fetch/api calls)
 ```
 
 A **module** declares its pages, JSON routes, CLI commands, and what it
@@ -369,9 +391,9 @@ a feature is one directory and removing one is `MODULES_DISABLED=`.
 
 There are four, and only one of them has a page: `pick` serves `/` plus
 `/api/pick` and `/api/catalog`, `notebook` is the content it draws from, `marks`
-records feedback via `/api/marks` and `/api/feedback/sync`, and `listen` turns
-rolling ambient room audio into fresh English next-topic sheets when
-`GEMINI_API_KEY` is set.
+records implicit engagement & shown history via `/api/marks` and
+`/api/feedback/sync`, and `listen` turns rolling ambient room audio into fresh
+English next-topic sheets when `GEMINI_API_KEY` is set.
 
 **Runtime dependencies: one.** `minimist`, for the CLI. React is compiled into
 `web/dist` at build time and never ships; S3 is `fetch` plus `node:crypto`.
@@ -379,8 +401,8 @@ rolling ambient room audio into fresh English next-topic sheets when
 ## Tests
 
 ```bash
-pnpm test        # node:test — signer, draw, marks/sync, data layer, poor-net/reconnect, CJK migration, ambient, listen, CLI
-pnpm test:e2e    # Playwright, against the real server over a fixture store (incl. SW v3 fast-timeout & lie-fi reconnect)
+pnpm test        # node:test — signer, draw, marks/sync, dwell & audio steering, data layer, poor-net/reconnect, CJK migration, ambient, listen, CLI
+pnpm test:e2e    # Playwright, against the real server over a fixture store (incl. vertical paper-shift-up, SW v3 fast-timeout & lie-fi reconnect)
 pnpm typecheck   # server, including the tests
 pnpm check       # client
 ```
@@ -390,8 +412,9 @@ one-handed at arm's length, so that is the case that has to work and the laptop
 is the afterthought. `phone.spec.ts` asserts `0px` scroll overflow in both
 directions, edge-to-edge `100vw × 100dvh` full-screen writing paper
 (`border-radius: 0px`, `box-shadow: none`), zero `<button>` elements, zero `<a>`
-links, and zero tags, hints, or small text. `offline.spec.ts` verifies silent
-offline and hung-navigation reloads via `/sw.js` (`chat-book-shell-v3`), `0ms`
-bundled starter fallback, captive-portal and lie-fi auto-reconnect, tactile
-next-sheet drag reveal, offline `👍`/`👎` scheduling and background style persona
-persistence, automatic CJK `ai:*` migration, and automatic reconnect sync.
+links, zero `.swipe-stamp` or like/unlike icons, and zero tags, hints, or small
+text. `offline.spec.ts` verifies silent offline and hung-navigation reloads via
+`/sw.js` (`chat-book-shell-v3`), `0ms` bundled starter fallback, captive-portal
+and lie-fi auto-reconnect, tactile vertical next-sheet drag reveal, offline
+implicit dwell scheduling and background style persona persistence, automatic CJK
+`ai:*` migration, and automatic reconnect sync.

@@ -1,6 +1,6 @@
 /*
  * Full-screen sheet of warm writing paper — no borders, no rounded card box,
- * no drop shadow, no topic tags. Pure paper and crisp ink at rest.
+ * no drop shadow, no topic tags, no feedback stamps. Pure paper and crisp ink.
  */
 
 .topic {
@@ -23,11 +23,6 @@
     max(32px, env(safe-area-inset-bottom))
     max(28px, calc(24px + env(safe-area-inset-left)));
   background-color: var(--paper);
-  background-image: linear-gradient(
-    to bottom right,
-    color-mix(in srgb, var(--like-soft) calc(var(--like-alpha, 0) * 100%), transparent),
-    color-mix(in srgb, var(--pass-soft) calc(var(--pass-alpha, 0) * 100%), transparent)
-  );
 }
 
 /* Auto-margin wrapper centers content vertically when it fits and starts at
@@ -37,36 +32,6 @@
   max-width: 34rem;
   margin: auto;
   flex-shrink: 0;
-}
-
-/* Text-free 60fps CSS-variable drag feedback stamps (opacity 0 at rest) */
-.swipe-stamp {
-  position: absolute;
-  top: max(20px, calc(12px + env(safe-area-inset-top)));
-  z-index: 2;
-  width: 40px;
-  height: 40px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--paper) 84%, transparent);
-  font-size: 20px;
-  line-height: 1;
-  pointer-events: none;
-  user-select: none;
-}
-
-.swipe-stamp.like {
-  left: max(20px, calc(16px + env(safe-area-inset-left)));
-  opacity: var(--like-alpha, 0);
-  transform: rotate(-8deg) scale(calc(0.92 + var(--like-alpha, 0) * 0.08));
-}
-
-.swipe-stamp.pass {
-  right: max(20px, calc(16px + env(safe-area-inset-right)));
-  opacity: var(--pass-alpha, 0);
-  transform: rotate(8deg) scale(calc(0.92 + var(--pass-alpha, 0) * 0.08));
 }
 
 .topic .opener {
@@ -80,6 +45,19 @@
   margin: 0;
   hyphens: none;
   overflow-wrap: break-word;
+}
+
+@media (max-height: 420px) {
+  .topic {
+    padding: max(20px, env(safe-area-inset-top))
+      max(28px, calc(24px + env(safe-area-inset-right)))
+      max(20px, env(safe-area-inset-bottom))
+      max(28px, calc(24px + env(safe-area-inset-left)));
+  }
+
+  .topic .opener {
+    line-height: 33px;
+  }
 }
 
 @media (min-width: 720px) and (min-height: 540px) {

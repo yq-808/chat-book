@@ -7,23 +7,11 @@
   color-scheme: light dark;
 
   /* Paper & ink */
-  --bg: #f4eee4;
   --paper: #fffdf8;
-  --paper-2: #f8f2e8;
-  --rule: #e1d8c8;
   --ink: #24211b;
-  --ink-soft: #6a6255;
-  --ink-faint: #71685b;
 
-  /* Accents & subtle drag tints */
+  /* Focus accent */
   --accent: #2f5d8c;
-  --like: #2d7a53;
-  --like-soft: color-mix(in srgb, var(--like) 13%, transparent);
-  --pass: #b34934;
-  --pass-soft: color-mix(in srgb, var(--pass) 13%, transparent);
-
-  --s4: 16px;
-  --s5: 20px;
 
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
   --font-read: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua",
@@ -32,18 +20,9 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #131210;
     --paper: #1c1a16;
-    --paper-2: #232019;
-    --rule: #33302a;
     --ink: #ece7db;
-    --ink-soft: #a49b8a;
-    --ink-faint: #908777;
     --accent: #7aa9d8;
-    --like: #6ec495;
-    --like-soft: color-mix(in srgb, var(--like) 18%, transparent);
-    --pass: #e68670;
-    --pass-soft: color-mix(in srgb, var(--pass) 18%, transparent);
   }
 }
 

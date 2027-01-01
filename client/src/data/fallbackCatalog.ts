@@ -8,7 +8,7 @@
 //
 // Tagged with `builtin:` refs so starter cards never pollute `persisted.catalog`
 // counts or `/api/feedback/sync` server `pack:*` validation, while still
-// participating in local 👍/👎 suppression, resurfacing cooldowns, and User
+// participating in local quick-skip suppression, engagement cooldowns, and User
 // Style Persona inference.
 
 import type { TopicCard } from "../lib/types";

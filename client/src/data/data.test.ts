@@ -9,6 +9,12 @@ import {
   PoorNetworkError,
 } from "../lib/api";
 import {
+  classifyCardDwell,
+  ENGAGE_MIN_MS,
+  ENGAGE_WITH_AUDIO_MIN_MS,
+  QUICK_SKIP_MAX_MS,
+} from "./dwell";
+import {
   BUNDLED_FALLBACK_CATALOG,
   BUNDLED_REF_PREFIX,
   isBundledFallbackRef,
@@ -203,7 +209,7 @@ describe("storage.ts — versioned localStorage persistence & resilience", () =>
   });
 });
 
-describe("persona.ts — cumulative 👍/👎 style inference & card scoring", () => {
+describe("persona.ts — cumulative engagement/skip style inference & card scoring", () => {
   it("infers preferred depths, themes, avoided themes, recency weighting, and compact summary", () => {
     const catalog = [
       makeCard(
@@ -632,7 +638,7 @@ describe("scheduler.ts — dislike suppression, CJK similarity, like cooldown, a
 });
 
 describe("store.ts — offline-first snapshot store, race safety, cooldown hydration, and sync queue", () => {
-  it("operates 100% offline from persisted catalog, queues 👍/👎, infers persona, and flushes on reconnect with retry", async () => {
+  it("operates 100% offline from persisted catalog, queues like/dislike feedback, infers persona, and flushes on reconnect with retry", async () => {
     const { backing } = createFakeBackingStorage();
     const catalog = [
       makeCard("pack:rescue/1", "Anything from this week still on your mind?", "light", "rescue", "Rescue"),
@@ -795,7 +801,7 @@ describe("store.ts — offline-first snapshot store, race safety, cooldown hydra
     // Start slow init() fetchCatalog()
     const initPromise = store.init();
 
-    // User taps 👍 on `pack:rescue/1`, which queues AND immediately flushes `pendingSync` to 0!
+    // Store records `like` on `pack:rescue/1`, which queues AND immediately flushes `pendingSync` to 0!
     store.submitFeedback(cards[0]!, "like");
     await store.flushPendingSync();
     assert.equal(store.getSnapshot().pendingSyncCount, 0);
@@ -834,7 +840,7 @@ describe("store.ts — offline-first snapshot store, race safety, cooldown hydra
     store.destroy();
   });
 
-  it("setFeedback records like/dislike idempotently without toggling off or duplicating cooldowns/pendingSync on repeat swipes", async () => {
+  it("setFeedback records like/dislike idempotently without toggling off or duplicating cooldowns/pendingSync on repeat calls", async () => {
     const { backing } = createFakeBackingStorage();
     const cards = [
       makeCard("pack:idem/1", "What small habit unexpectedly improved your week?", "light", "idem", "Idem"),
@@ -873,7 +879,7 @@ describe("store.ts — offline-first snapshot store, race safety, cooldown hydra
     const first = snap0.deck.cards[snap0.deck.at]?.card;
     assert.ok(first);
 
-    // First right-swipe (Like) records like, sets cooldown, and queues 1 sync op.
+    // First `like` signal records like, sets cooldown, and queues 1 sync op.
     const r1 = store.setFeedback(first, "like");
     assert.equal(r1.nextKind, "like");
     const afterR1 = store.getSnapshot();
@@ -888,7 +894,7 @@ describe("store.ts — offline-first snapshot store, race safety, cooldown hydra
     assert.ok(firstCooldown);
     assert.ok(firstHistoryAt);
 
-    // Advance time & draw counter, return via Back, and repeat right-swipe:
+    // Advance time & draw counter, return via Back, and repeat idempotent `like`:
     // must keep liked=true WITHOUT resetting cooldown, bumping feedbackHistory timestamp, or adding pendingSync ops!
     fakeNow += 60_000;
     await store.goForward();
@@ -916,7 +922,7 @@ describe("store.ts — offline-first snapshot store, race safety, cooldown hydra
     );
     assert.equal(afterLike.pendingSync.length, 1);
 
-    // Left-swipe (Dislike) overrides like, clears cooldown, suppresses opener, and queues 1 dislike op.
+    // Subsequent `dislike` signal overrides like, clears cooldown, suppresses opener, and queues 1 dislike op.
     fakeNow += 30_000;
     const r4 = store.setFeedback(first, "dislike");
     assert.equal(r4.nextKind, "dislike");
@@ -3010,5 +3016,282 @@ describe("per-user shown history, randomized seed opens & zero auto-page-turn", 
     assert.equal(loadedMig.userKey, undefined);
     assert.deepEqual(loadedMig.persona.themeScores, { opinions: 1.5 });
     assert.deepEqual(loadedMig.persona.styleScores, { playful: 1.2 });
+  });
+});
+
+describe("dwell.ts & implicit visible-dwell + live room-audio steering", () => {
+  const emptyMarks = () => ({ liked: {}, disliked: {}, feedback: [] });
+
+  it("classifies visible dwell accurately across default, custom, and non-finite thresholds", () => {
+    assert.equal(QUICK_SKIP_MAX_MS, 3_500);
+    assert.equal(ENGAGE_MIN_MS, 14_000);
+    assert.equal(ENGAGE_WITH_AUDIO_MIN_MS, 8_000);
+
+    assert.equal(classifyCardDwell(0, false), "skip");
+    assert.equal(classifyCardDwell(3_499, false), "skip");
+    assert.equal(classifyCardDwell(3_500, false), "neutral");
+    assert.equal(classifyCardDwell(2_000, true), "neutral");
+    assert.equal(classifyCardDwell(5_000, false), "neutral");
+    assert.equal(classifyCardDwell(13_999, false), "neutral");
+    assert.equal(classifyCardDwell(7_999, true), "neutral");
+    assert.equal(classifyCardDwell(14_000, false), "engage");
+    assert.equal(classifyCardDwell(25_000, false), "engage");
+    assert.equal(classifyCardDwell(8_000, true), "engage");
+    assert.equal(classifyCardDwell(Number.NaN, false), "neutral");
+
+    const custom = {
+      quickSkipMaxMs: 120,
+      engageMinMs: 260,
+      engageWithAudioMinMs: 160,
+    };
+    assert.equal(classifyCardDwell(119, false, custom), "skip");
+    assert.equal(classifyCardDwell(150, false, custom), "neutral");
+    assert.equal(classifyCardDwell(160, true, custom), "engage");
+    assert.equal(classifyCardDwell(260, false, custom), "engage");
+    assert.equal(classifyCardDwell(0, false, { quickSkipMaxMs: 0 }), "neutral");
+    // Overriding engageMinMs below default engageWithAudioMinMs still engages when audioHeardOnCard is true
+    assert.equal(classifyCardDwell(220, true, { engageMinMs: 180 }), "engage");
+  });
+
+  async function makeHydratedDwellStore(initialNow = Date.parse("2027-01-01T12:00:00.000Z")) {
+    let fakeNow = initialNow;
+    const { backing } = createFakeBackingStorage();
+    const cards = [
+      makeCard("pack:dwell/1", "What small ritual quietly improved your mornings?", "light", "hypotheticals", "Hypotheticals", ["Playful"]),
+      makeCard("pack:dwell/2", "Would you rather take a month off in winter or summer?", "light", "hypotheticals", "Hypotheticals", ["Playful"]),
+      makeCard("pack:dwell/3", "What meeting format could disappear tomorrow with zero loss?", "medium", "work-life", "Work"),
+      makeCard("pack:dwell/4", "Which neighborhood felt totally different at night?", "medium", "memory-lane", "Memory lane"),
+    ];
+    const syncedEvents: Array<{ ref: string; kind: string }> = [];
+    const store = createChatBookStore({
+      storage: backing,
+      initialOnline: true,
+      attachWindowEvents: false,
+      shownSyncDebounceMs: 60_000,
+      now: () => fakeNow,
+      getCatalog: async () => ({
+        cards,
+        marks: emptyMarks(),
+        generatedAt: new Date(fakeNow).toISOString(),
+      }),
+      syncFeedback: async (events) => {
+        for (const ev of events) {
+          syncedEvents.push({ ref: ev.ref, kind: ev.kind });
+        }
+        return { ok: true, applied: events.length, marks: emptyMarks() };
+      },
+    });
+    await store.init();
+    store.setOnline(false);
+    return {
+      store,
+      backing,
+      syncedEvents,
+      advanceMs: (ms: number) => {
+        fakeNow += ms;
+      },
+    };
+  }
+
+  it("pauses visible-only dwell stopwatch when setDocumentVisible(false) so a locked phone never counts as engagement", async () => {
+    const { store, backing, advanceMs } = await makeHydratedDwellStore();
+    try {
+      const first = store.getSnapshot().deck.cards[store.getSnapshot().deck.at]?.card;
+      assert.ok(first);
+
+      // 2s visible -> lock phone for 60s -> 2s visible = 4s visible total (neutral band)
+      advanceMs(2_000);
+      store.setDocumentVisible(false);
+      advanceMs(60_000);
+      store.setDocumentVisible(true);
+      advanceMs(2_000);
+
+      await store.advanceWithDwell();
+      const persisted = loadPersistedState(backing);
+      assert.equal(persisted.feedback[first.ref], undefined);
+      assert.equal(store.getSnapshot().pendingSyncCount, 0);
+    } finally {
+      store.destroy();
+    }
+  });
+
+  it("records soft background skip (< 3.5s, no audio), neutral middle dwell (5s, no taste shift), and sustained/audio engagement (>= 14s or >= 8s + speech) with sync & AI context", async () => {
+    const { store, backing, syncedEvents, advanceMs } = await makeHydratedDwellStore();
+    try {
+      // 1) Quick-skip (< 3.5s, no audio) -> records soft background dislike & queues pendingSync
+      const c0 = store.getSnapshot().deck.cards[store.getSnapshot().deck.at]!.card!;
+      advanceMs(1_200);
+      await store.goForward();
+      let persisted = loadPersistedState(backing);
+      assert.equal(persisted.feedback[c0.ref]?.kind, "dislike");
+      assert.equal(store.getSnapshot().pendingSyncCount, 1);
+
+      // 2) Neutral middle dwell (5s, no audio) -> records NO taste shift
+      const c1 = store.getSnapshot().deck.cards[store.getSnapshot().deck.at]!.card!;
+      advanceMs(5_000);
+      await store.advanceWithDwell();
+      persisted = loadPersistedState(backing);
+      assert.equal(persisted.feedback[c1.ref], undefined);
+      assert.equal(store.getSnapshot().pendingSyncCount, 1);
+
+      // 3) Sustained dwell (>= 14s, no audio) -> records implicit positive engagement (like), cooldown, persona, and AI context
+      const c2 = store.getSnapshot().deck.cards[store.getSnapshot().deck.at]!.card!;
+      advanceMs(14_500);
+      await store.goForward();
+      persisted = loadPersistedState(backing);
+      assert.equal(persisted.feedback[c2.ref]?.kind, "like");
+      assert.ok(persisted.likedCooldowns[c2.ref]);
+      assert.equal(store.getSnapshot().pendingSyncCount, 2);
+      assert.ok(store.getSnapshot().persona.summary);
+
+      // 4) Dwell + live room audio (>= 8s + recordAmbientSpeech()) -> opportunistically & idempotently settles engage!
+      const c3 = store.getSnapshot().deck.cards[store.getSnapshot().deck.at]!.card!;
+      advanceMs(8_500);
+      store.recordAmbientSpeech();
+      store.recordAmbientSpeech(); // idempotent repeat speech on same card
+      await store.advanceWithDwell(); // advancing afterwards must NOT double-record
+
+      persisted = loadPersistedState(backing);
+      assert.equal(persisted.feedback[c3.ref]?.kind, "like");
+      assert.equal(
+        persisted.pendingSync.filter((op) => op.ref === c3.ref && op.kind === "like").length,
+        1
+      );
+      assert.equal(store.getSnapshot().pendingSyncCount, 3);
+
+      const aiCtx = store.getAiContext();
+      assert.ok(aiCtx.dislikedOpeners.includes(c0.topic.opener));
+      assert.ok(aiCtx.cooldownOpeners.includes(c2.topic.opener));
+      assert.ok(aiCtx.cooldownOpeners.includes(c3.topic.opener));
+      assert.ok(aiCtx.userPersona?.summary);
+
+      // Reconnect and verify all 3 implicit signals flush cleanly over /api/feedback/sync
+      store.setOnline(true);
+      await store.flushPendingSync();
+      assert.equal(store.getSnapshot().pendingSyncCount, 0);
+      assert.ok(syncedEvents.some((e) => e.ref === c0.ref && e.kind === "dislike"));
+      assert.ok(syncedEvents.some((e) => e.ref === c2.ref && e.kind === "like"));
+      assert.ok(syncedEvents.some((e) => e.ref === c3.ref && e.kind === "like"));
+    } finally {
+      store.destroy();
+    }
+  });
+
+  it("never records skip on goBack() or when revisiting historical cards (deck.at < deck.furthestAt)", async () => {
+    const { store, backing, advanceMs } = await makeHydratedDwellStore();
+    try {
+      const c0 = store.getSnapshot().deck.cards[0]!.card!;
+      advanceMs(5_000); // neutral dwell on c0
+      await store.goForward();
+
+      const c1 = store.getSnapshot().deck.cards[1]!.card!;
+      advanceMs(400); // only 400ms on c1, then user shifts down (goBack)
+      store.goBack();
+
+      let persisted = loadPersistedState(backing);
+      assert.equal(persisted.feedback[c1.ref], undefined);
+
+      // Quickly shifting up over historical c0 (300ms, deck.at < deck.furthestAt) must NOT record skip
+      advanceMs(300);
+      await store.goForward();
+      persisted = loadPersistedState(backing);
+      assert.equal(persisted.feedback[c0.ref], undefined);
+      assert.equal(store.getSnapshot().pendingSyncCount, 0);
+    } finally {
+      store.destroy();
+    }
+  });
+
+  it("pauses dwell while setInteractionLocked(true) across drag/fly-out, visibility toggles, and locked deals (B-P1-1)", async () => {
+    const { store, backing, advanceMs } = await makeHydratedDwellStore();
+    try {
+      const c0 = store.getSnapshot().deck.cards[store.getSnapshot().deck.at]!.card!;
+      // 2,000ms visible before gesture begins
+      advanceMs(2_000);
+
+      // Lock interaction for a 30,000ms drag/fly-out, toggling document visibility mid-gesture
+      store.setInteractionLocked(true);
+      advanceMs(10_000);
+      store.setDocumentVisible(false);
+      advanceMs(5_000);
+      store.setDocumentVisible(true); // MUST NOT resume dwell while interactionLocked === true!
+      advanceMs(15_000);
+
+      // Unlock and dwell 2,500ms more -> total unlocked visible dwell = 4,500ms (neutral band, NOT >= 14s engage!)
+      store.setInteractionLocked(false);
+      advanceMs(2_500);
+      await store.advanceWithDwell();
+
+      let persisted = loadPersistedState(backing);
+      assert.equal(persisted.feedback[c0.ref], undefined);
+
+      // Also verify dealing a new card while locked starts dwell paused until setInteractionLocked(false)
+      store.setInteractionLocked(true);
+      await store.drawNext();
+      const cLockedDeal =
+        store.getSnapshot().deck.cards[store.getSnapshot().deck.at]!.card!;
+      advanceMs(20_000); // 20s spent while still locked -> 0ms counted
+      store.setInteractionLocked(false);
+      advanceMs(4_500); // 4.5s after unlock -> neutral band
+      await store.advanceWithDwell();
+
+      persisted = loadPersistedState(backing);
+      assert.equal(persisted.feedback[cLockedDeal.ref], undefined);
+    } finally {
+      store.destroy();
+    }
+  });
+
+  it("preserves leading-edge card dwell accumulator when purgeNonEnglishFromDeck runs while viewing a history card (B-P1-2) and preserves peekCard on opportunistic audio like", async () => {
+    const { store, backing, advanceMs } = await makeHydratedDwellStore();
+    try {
+      // Card 0: neutral dwell -> forward to Card 1 -> neutral dwell -> forward to Card 2 (leading edge)
+      advanceMs(4_500);
+      await store.goForward();
+      advanceMs(4_500);
+      await store.goForward();
+
+      const snapLead = store.getSnapshot();
+      assert.equal(snapLead.deck.cards.length, 3);
+      const leadCard = snapLead.deck.cards[2]!.card!;
+
+      // Accumulate 6,000ms on leading-edge Card 2, then step back twice to history index 0
+      advanceMs(6_000);
+      store.goBack();
+      store.goBack();
+      assert.equal(store.getSnapshot().deck.at, 0);
+
+      // Inject a transient non-English entry at middle index 1 and trigger patchAllCards() -> purgeNonEnglishFromDeck()
+      store.getSnapshot().deck.cards[1]!.card = makeCard(
+        "ai:transient-cjk-mid",
+        "中间历史里的中文卡片？",
+        "light",
+        "ai-listen",
+        "聊天"
+      );
+      const unrelated = makeCard("pack:other/unseen", "Unrelated external topic?", "light");
+      store.submitFeedback(unrelated, "dislike");
+
+      // Non-English middle card was purged (length 3 -> 2), deck.at stays 0 (< 1), and leadCard's 6,000ms dwell MUST survive!
+      assert.equal(store.getSnapshot().deck.cards.length, 2);
+      assert.equal(store.getSnapshot().deck.at, 0);
+      assert.equal(store.getSnapshot().deck.cards[1]?.card?.ref, leadCard.ref);
+
+      // Return to leading-edge leadCard, dwell 2,500ms more (6,000 + 2,500 = 8,500ms >= 8,000ms audio threshold),
+      // verify peekCard is preserved across opportunistic recordAmbientSpeech() like, and verify engage settled!
+      await store.goForward();
+      assert.equal(store.getSnapshot().deck.at, 1);
+      const peekBeforeSpeech = store.getSnapshot().peekCard?.ref;
+      assert.ok(peekBeforeSpeech);
+
+      advanceMs(2_500);
+      store.recordAmbientSpeech();
+
+      assert.equal(store.getSnapshot().peekCard?.ref, peekBeforeSpeech);
+      const persisted = loadPersistedState(backing);
+      assert.equal(persisted.feedback[leadCard.ref]?.kind, "like");
+    } finally {
+      store.destroy();
+    }
   });
 });

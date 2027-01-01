@@ -2,8 +2,8 @@
  * v2 Silent Offline & Poor-Network usability, Service Worker fast-timeout
  * app-shell reload (`chat-book-shell-v3`), 0ms bundled English starter deck,
  * captive-portal / lie-fi unified auto-reconnect, tactile drag underlay reveal,
- * 👍/👎 feedback scheduling, background User Style Persona, and legacy CJK card
- * migration specs.
+ * implicit visible-dwell + live room-audio engagement steering, background User
+ * Style Persona, and legacy CJK card migration specs.
  *
  * Strategy:
  * - Production `/sw.js` remains 100% active for real browsers.
@@ -134,13 +134,21 @@ function trackErrors(page: Page): {
 
 async function isolateServerMarks(
   page: Page,
-  opts?: { isOffline?: () => boolean }
+  opts?: {
+    isOffline?: () => boolean;
+    quickSkipMaxMs?: number;
+    engageMinMs?: number;
+    engageWithAudioMinMs?: number;
+  }
 ): Promise<{
   syncedBatches: Array<{ events: SyncedEvent[] }>;
   setSimulatedOffline: (offline: boolean) => void;
 }> {
   const { syncedBatches, setSimulatedOffline } = await isolateTestState(page, {
     isOffline: opts?.isOffline,
+    quickSkipMaxMs: opts?.quickSkipMaxMs,
+    engageMinMs: opts?.engageMinMs,
+    engageWithAudioMinMs: opts?.engageWithAudioMinMs,
   });
   return { syncedBatches, setSimulatedOffline };
 }
@@ -314,12 +322,17 @@ async function installFakeMic(
   }, opts);
 }
 
-test("1. serves /sw.js & / with no-cache headers, runs offline Data Layer 100% silently (0 buttons/banners/hints, 0px overflow), and flushes pendingSync on reconnect", async ({
+test("1. serves /sw.js & / with no-cache headers, runs offline Data Layer 100% silently (0 buttons/stamps/banners/hints, 0px overflow), and flushes pendingSync on reconnect", async ({
   page,
   context,
 }) => {
   const errors = trackErrors(page);
-  const { syncedBatches, setSimulatedOffline } = await isolateServerMarks(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const { syncedBatches, setSimulatedOffline } = await isolateServerMarks(page, {
+    quickSkipMaxMs: 650,
+    engageMinMs: 1_500,
+    engageWithAudioMinMs: 950,
+  });
 
   const swRes = await page.request.get("/sw.js");
   expect(swRes.status()).toBe(200);
@@ -350,6 +363,7 @@ test("1. serves /sw.js & / with no-cache headers, runs offline Data Layer 100% s
   await page.goto("/");
   await catalogReady;
   await expect(page.locator(".topic .opener")).toContainText("FIXTURE");
+  const initialMountedAt = Date.now();
   await expect(page.locator(".mic-hint")).toHaveCount(0);
 
   setSimulatedOffline(true);
@@ -365,6 +379,7 @@ test("1. serves /sw.js & / with no-cache headers, runs offline Data Layer 100% s
     ".err",
     ".pick-count",
     ".swipe-hint",
+    ".swipe-stamp",
     ".persona-bar",
     ".mic-hint",
     ".topic .from",
@@ -376,29 +391,37 @@ test("1. serves /sw.js & / with no-cache headers, runs offline Data Layer 100% s
   expect(preOver.y).toBe(0);
 
   try {
-    // Offline forward/back navigation keeps the sheet intact
+    // Offline forward/back navigation keeps the sheet intact (settle inside neutral window [650, 1500) first)
     const firstOffline = await page.locator(".topic .opener").innerText();
+    const elapsedOnInitial = Date.now() - initialMountedAt;
+    if (elapsedOnInitial < 850) {
+      await page.waitForTimeout(850 - elapsedOnInitial);
+    }
     await page.keyboard.press("ArrowDown");
     await expect(page.locator(".topic .opener")).not.toHaveText(firstOffline);
     await page.keyboard.press("ArrowUp");
     await expect(page.locator(".topic .opener")).toHaveText(firstOffline);
+    await page.keyboard.press("ArrowDown");
+    await expect(page.locator(".topic .opener")).not.toHaveText(firstOffline);
 
-    // Offline 👎 (ArrowLeft) advances away from the disliked card and queues pendingSync
+    // Offline implicit quick-skip (< 650ms) advances away from the skipped card and queues pendingSync
     const dislikedOpener = (await page.locator(".topic .opener").innerText()).trim();
-    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowDown");
     await expect(page.locator(".topic .opener")).not.toHaveText(dislikedOpener);
 
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 3; i += 1) {
       const current = (await page.locator(".topic .opener").innerText()).trim();
       expect(current).not.toBe(dislikedOpener);
+      await page.waitForTimeout(820);
       await page.keyboard.press("ArrowDown");
       await expect(page.locator(".topic .opener")).not.toHaveText(current);
     }
     expect((await page.locator(".topic .opener").innerText()).trim()).not.toBe(dislikedOpener);
 
-    // Offline 👍 (ArrowRight) records like + cooldown + persona in localStorage with zero visible persona bar
+    // Offline sustained dwell (>= 1500ms) + shift-up records like + cooldown + persona with zero visible persona bar
     const likedOpener = (await page.locator(".topic .opener").innerText()).trim();
-    await page.keyboard.press("ArrowRight");
+    await page.waitForTimeout(1_620);
+    await page.keyboard.press("ArrowDown");
     await expect(page.locator(".topic .opener")).not.toHaveText(likedOpener);
     await expect(page.locator(".persona-bar")).toHaveCount(0);
 
@@ -411,10 +434,11 @@ test("1. serves /sw.js & / with no-cache headers, runs offline Data Layer 100% s
       Object.values(storedOffline?.likedCooldowns ?? {}).some((c) => c.opener === likedOpener)
     ).toBe(true);
 
-    // Walk back offline to verify zero status pill and zero overflow
+    // Walk back offline to verify zero status pill, zero stamps, and zero overflow
     await page.keyboard.press("ArrowUp");
     await expect(page.locator(".topic .opener")).toHaveText(likedOpener);
     await expect(page.locator(".topic .status-pill")).toHaveCount(0);
+    await expect(page.locator(".swipe-stamp")).toHaveCount(0);
 
     const over = await overflow(page);
     expect(over.x).toBe(0);
@@ -445,9 +469,13 @@ test("2. forwards userPersona, dislikedOpeners, and cooldownOpeners silently to 
   context,
 }) => {
   const errors = trackErrors(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
   let listenOffline = false;
   const { setSimulatedOffline } = await isolateServerMarks(page, {
     isOffline: () => listenOffline,
+    quickSkipMaxMs: 650,
+    engageMinMs: 1_500,
+    engageWithAudioMinMs: 950,
   });
   await installFakeMic(page, { initialSpeech: false });
 
@@ -537,16 +565,18 @@ test("2. forwards userPersona, dislikedOpeners, and cooldownOpeners silently to 
   await catalogReady;
   await expect(page.locator(".topic .opener")).toContainText("FIXTURE");
 
-  // 1) Like first card via ArrowRight (enters cooldownOpeners)
+  // 1) Engage first card via sustained visible dwell (>= 1500ms) + shift-up (enters cooldownOpeners)
   const likedOpener = (await page.locator(".topic .opener").innerText()).trim();
-  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(1_620);
+  await page.keyboard.press("ArrowDown");
   await expect(page.locator(".topic .opener")).not.toHaveText(likedOpener);
 
-  // 2) Dislike second card via ArrowLeft (enters dislikedOpeners & reaches >=2 marks for userPersona)
+  // 2) Quick-skip second card immediately (< 650ms) via shift-up (enters dislikedOpeners & reaches >=2 marks for userPersona)
   const dislikedOpener = (await page.locator(".topic .opener").innerText()).trim();
-  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowDown");
   await expect(page.locator(".topic .opener")).not.toHaveText(dislikedOpener);
   await expect(page.locator(".persona-bar")).toHaveCount(0);
+  await expect(page.locator(".swipe-stamp")).toHaveCount(0);
   await expect
     .poll(async () => Boolean((await readStoredState(page))?.persona?.summary))
     .toBe(true);
@@ -691,7 +721,12 @@ test.describe("4. real Service Worker app-shell offline & fast-timeout page.relo
     );
 
     const errors = trackErrors(page);
-    const { syncedBatches, setSimulatedOffline } = await isolateServerMarks(page);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const { syncedBatches, setSimulatedOffline } = await isolateServerMarks(page, {
+      quickSkipMaxMs: 650,
+      engageMinMs: 1_500,
+      engageWithAudioMinMs: 950,
+    });
 
     const catalogReady = page.waitForResponse(
       (res) => res.url().includes("/api/catalog") && res.status() === 200
@@ -771,16 +806,19 @@ test.describe("4. real Service Worker app-shell offline & fast-timeout page.relo
       await page.reload();
       await expect(page.locator(".topic .opener")).toContainText("FIXTURE");
       await expect(page.locator("button")).toHaveCount(0);
+      await expect(page.locator(".swipe-stamp")).toHaveCount(0);
       await expect(page.locator(".pick-count")).toHaveCount(0);
       await expect(page.locator(".persona-bar")).toHaveCount(0);
       await expect(page.locator(".err")).toHaveCount(0);
 
       const firstLikedOpener = await page.locator(".topic .opener").innerText();
-      await page.keyboard.press("ArrowRight");
+      await page.waitForTimeout(1_620);
+      await page.keyboard.press("ArrowDown");
       await expect(page.locator(".topic .opener")).not.toHaveText(firstLikedOpener);
 
       const secondLikedOpener = await page.locator(".topic .opener").innerText();
-      await page.keyboard.press("ArrowRight");
+      await page.waitForTimeout(1_620);
+      await page.keyboard.press("ArrowDown");
       await expect(page.locator(".topic .opener")).not.toHaveText(secondLikedOpener);
 
       await expect
@@ -822,6 +860,7 @@ test("5. cold-start & mid-session lie-fi / captive portal deals instant English 
   isMobile,
 }) => {
   const errors = trackErrors(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await installFakeMic(page, { denied: true });
 
   await page.addInitScript(() => {
@@ -836,6 +875,9 @@ test("5. cold-start & mid-session lie-fi / captive portal deals instant English 
       reconnectMaxMs: 500,
       reconnectJitter: 0,
       probeDebounceMs: 20,
+      quickSkipMaxMs: 650,
+      engageMinMs: 1_500,
+      engageWithAudioMinMs: 950,
     };
   });
 
@@ -943,6 +985,7 @@ test("5. cold-start & mid-session lie-fi / captive portal deals instant English 
     ".err",
     ".pick-count",
     ".swipe-hint",
+    ".swipe-stamp",
     ".persona-bar",
     ".mic-hint",
     ".topic .from",
@@ -976,16 +1019,16 @@ test("5. cold-start & mid-session lie-fi / captive portal deals instant English 
         document: { querySelector(s: string): TargetEl | null };
       };
       const target = g.document.querySelector(".pick-card")!;
-      const fire = (type: string, x: number) => {
-        const touch = { identifier: 7, target, clientX: x, clientY: 400, pageX: x, pageY: 400 };
+      const fire = (type: string, y: number) => {
+        const touch = { identifier: 7, target, clientX: 195, clientY: y, pageX: 195, pageY: y };
         const ev = new Event(type, { bubbles: true, cancelable: true });
         Object.defineProperty(ev, "changedTouches", { value: [touch] });
         Object.defineProperty(ev, "touches", { value: [touch] });
         Object.defineProperty(ev, "targetTouches", { value: [touch] });
         target.dispatchEvent(ev);
       };
-      fire("touchstart", 195);
-      fire("touchmove", 250);
+      fire("touchstart", 420);
+      fire("touchmove", 365);
     });
   } else {
     const box = await page.locator(".pick-card").boundingBox();
@@ -993,7 +1036,7 @@ test("5. cold-start & mid-session lie-fi / captive portal deals instant English 
     const cy = Math.round(box!.y + box!.height / 2);
     await page.mouse.move(cx, cy);
     await page.mouse.down();
-    await page.mouse.move(cx + 55, cy, { steps: 3 });
+    await page.mouse.move(cx, cy - 55, { steps: 3 });
   }
 
   const midDragUnderlay = await page.evaluate(() => {
@@ -1024,11 +1067,12 @@ test("5. cold-start & mid-session lie-fi / captive portal deals instant English 
     await page.mouse.up();
   }
 
-  // Swipe right & left on starter cards; pendingSync must NOT contain builtin:* refs.
-  await page.keyboard.press("ArrowRight");
+  // Shift up on starter cards (sustained dwell then quick-skip); pendingSync must NOT contain builtin:* refs.
+  await page.waitForTimeout(1_620);
+  await page.keyboard.press("ArrowDown");
   await expect(page.locator(".topic .opener")).not.toHaveText(starterOpener);
   const secondStarter = await page.locator(".topic .opener").innerText();
-  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowDown");
   await expect(page.locator(".topic .opener")).not.toHaveText(secondStarter);
 
   const storedStarter = await readStoredState(page);
@@ -1055,16 +1099,17 @@ test("5. cold-start & mid-session lie-fi / captive portal deals instant English 
     .toBeGreaterThan(0);
   await expect(page.locator(".topic .opener")).toHaveText(activeBeforeHydrate);
 
-  // Advance onto hydrated FIXTURE pack:* sheets; swipe right & left while sync fails (503 -> captive HTML).
+  // Advance onto hydrated FIXTURE pack:* sheets; dwell-engage fixture1 & quick-skip fixture2 while sync fails (503 -> captive HTML).
   await page.keyboard.press("ArrowDown");
   await expect(page.locator(".topic .opener")).toContainText("FIXTURE");
   const fixture1 = await page.locator(".topic .opener").innerText();
-  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(1_620);
+  await page.keyboard.press("ArrowDown");
   await expect(page.locator(".topic .opener")).not.toHaveText(fixture1);
 
   syncMode = "captive";
   const fixture2 = await page.locator(".topic .opener").innerText();
-  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowDown");
   await expect(page.locator(".topic .opener")).not.toHaveText(fixture2);
   await expect(page.locator(".err")).toHaveCount(0);
 
@@ -1238,6 +1283,7 @@ test("7. 401 enters auth_paused with zero catalog retry polling and preserves pe
   page,
 }) => {
   const errors = trackErrors(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await installFakeMic(page, { initialSpeech: false });
   await page.addInitScript(() => {
     const g = globalThis as unknown as {
@@ -1249,6 +1295,7 @@ test("7. 401 enters auth_paused with zero catalog retry polling and preserves pe
       reconnectMaxMs: 300,
       reconnectJitter: 0,
       probeDebounceMs: 20,
+      quickSkipMaxMs: 10_000,
     };
   });
 
@@ -1303,8 +1350,8 @@ test("7. 401 enters auth_paused with zero catalog retry polling and preserves pe
   await page.waitForTimeout(100);
   const hitsAtPause = catalogHits;
 
-  // Swiping while auth_paused preserves pendingSync in localStorage without triggering catalog retry storms!
-  await page.keyboard.press("ArrowRight");
+  // Shifting up while auth_paused preserves pendingSync in localStorage without triggering catalog retry storms!
+  await page.keyboard.press("ArrowDown");
   await expect
     .poll(async () => (await readStoredState(page))?.pendingSync?.length ?? 0, {
       timeout: 3_000,

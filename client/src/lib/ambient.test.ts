@@ -1539,4 +1539,108 @@ describe("createAmbientController poor-network degradation & auto-reconnect reco
       g.setTimeout = prevSetTimeout;
     }
   });
+
+  it("invokes onSpeechDetected only on measured VAD speech or non-quiet server confirmation under fail-open without double-firing (B-P0-1)", async () => {
+    const scheduler = createFakeScheduler();
+    let currentActivity: WindowSpeechActivity = act(false);
+    let speechDetectedCount = 0;
+    let suggestCalls = 0;
+    let nextSuggestResult: ListenSuggestResponse = makeSuggestRes(
+      "Quiet room",
+      [],
+      true
+    );
+    const handles: FakeHandle[] = [];
+
+    const controller = createAmbientController(
+      {
+        getStatus: async () => makeStatus(true),
+        acquireStream: async () => ({ id: "s-vad" }),
+        stopStream: () => {},
+        createMonitor: (): SpeechMonitor => ({
+          resume: () => {},
+          consumeWindowActivity: () => currentActivity,
+          close: () => {},
+        }),
+        recordWindow: () => {
+          const h = makeHandle();
+          handles.push(h);
+          return { promise: h.promise, cancel: h.cancel };
+        },
+        encodeAudio: async (r) => r.audioBase64 ?? "AQID".repeat(64),
+        suggest: async () => {
+          suggestCalls += 1;
+          return nextSuggestResult;
+        },
+        queryPermission: async () => "granted",
+        watchPermission: () => () => {},
+        now: scheduler.now,
+        setTimer: scheduler.setTimer,
+        clearTimer: scheduler.clearTimer,
+      },
+      {
+        onSuggestions: () => {},
+        onSpeechDetected: () => {
+          speechDetectedCount += 1;
+        },
+      },
+      {
+        windowMs: 500,
+        minRecordMs: 100,
+        minAudioBytes: 100,
+        backoffBaseMs: 200,
+        backoffMaxMs: 1_000,
+      }
+    );
+
+    controller.start();
+    await flush();
+    assert.equal(handles.length, 1);
+
+    // 1) Measured silent window skipped locally by VAD -> onSpeechDetected MUST NOT fire
+    currentActivity = act(false);
+    handles[0]?.resolve(win());
+    await flush();
+    assert.equal(speechDetectedCount, 0);
+    assert.equal(suggestCalls, 0);
+
+    // 2) Fail-open unmeasured window (e.g. suspended iOS Safari AudioContext) + server quiet: true
+    //    -> MUST NOT fire onSpeechDetected (B-P0-1)!
+    const unmeasuredFailOpen: WindowSpeechActivity = {
+      measured: false,
+      hasSpeech: true,
+      activeFrames: 0,
+      peakRms: 0,
+    };
+    currentActivity = unmeasuredFailOpen;
+    nextSuggestResult = makeSuggestRes("Quiet room", [], true);
+    handles[1]?.resolve(win());
+    await flush();
+    assert.equal(suggestCalls, 1);
+    assert.equal(speechDetectedCount, 0);
+
+    // 3) Fail-open unmeasured window + server confirms speech with cards
+    //    -> fires onSpeechDetected once after server confirmation!
+    currentActivity = unmeasuredFailOpen;
+    nextSuggestResult = makeSuggestRes("Weekend hiking", [
+      makeCard("hike-1", "What trail surprised you most?"),
+    ]);
+    handles[2]?.resolve(win());
+    await flush();
+    assert.equal(suggestCalls, 2);
+    assert.equal(speechDetectedCount, 1);
+
+    // 4) Measured VAD speech window + server confirms speech with cards
+    //    -> fires onSpeechDetected immediately on local VAD and does NOT double-fire after suggest!
+    currentActivity = act(true);
+    nextSuggestResult = makeSuggestRes("Late-night food", [
+      makeCard("food-1", "What midnight snack never misses?"),
+    ]);
+    handles[3]?.resolve(win());
+    await flush();
+    assert.equal(suggestCalls, 3);
+    assert.equal(speechDetectedCount, 2);
+
+    controller.stop();
+  });
 });

@@ -177,6 +177,9 @@ export interface ChatBookStore {
   reportAuthPaused(): void;
   probeReconnect(): Promise<void>;
   setInteractionLocked(locked: boolean): void;
+  setDocumentVisible(visible: boolean): void;
+  recordAmbientSpeech(): void;
+  advanceWithDwell(): Promise<void>;
 }
 
 export interface SyncMarksResponse {

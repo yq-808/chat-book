@@ -25,13 +25,14 @@ bash scripts/deploy-iap.sh      # live Cloud Run IAP deployment (pass env vars a
    and cold-start reviews when available to keep coordinator context lean.
 2. **Full local verification (must be 100% green):**
    ```bash
-   pnpm typecheck && pnpm check && pnpm lint && pnpm test && pnpm test:e2e && pnpm build
+   diff -u AGENTS.md CLAUDE.md && pnpm typecheck && pnpm check && pnpm lint && pnpm test && pnpm build && pnpm test:e2e
    ```
    Playwright E2E (`pnpm test:e2e`) must pass on both **iPhone 14 WebKit**
-   (`[phone]`) and **Desktop Chrome** (`[desktop]`), covering full-screen
-   paper-sheet Tinder left/right swipes, zero buttons/links/tags/hints/small
-   text, `0px` mobile/landscape/desktop document overflow, silent offline Data
-   Layer + `chat-book-shell-v3` fast-timeout Service Worker reload, lie-fi /
+   (`[phone]`) and **Desktop Chrome** (`[desktop]`), covering pure 1:1 vertical
+   paper-shift-up gestures, zero buttons/links/stamps/tags/hints/small text,
+   `0px` mobile/landscape/desktop document overflow, implicit visible dwell +
+   live room-audio engagement steering, silent offline Data Layer +
+   `chat-book-shell-v3` fast-timeout Service Worker reload, lie-fi /
    captive-portal auto-reconnect, English-only migration, and reconnect sync.
 3. **2-Round Factory-Style Cold-Start Multi-Lens Review (`0 P0 / 0 P1`):**
    Before pushing, run two fresh cold-start review rounds across independent
@@ -69,49 +70,64 @@ ignores it will look fine in review and be wrong in use:
 
 - **`/` deals a sheet on load.** No landing screen, no menu, no "start" button.
   If you find yourself adding a step before the first topic appears, don't.
-- **Full-screen movable sheet of writing paper (`100vw × 100dvh`), zero chrome.**
-  The entire viewport IS the warm sheet of writing paper: `.wrap.pick`,
-  `.pick-card`, `.deal`, and `article.topic` fill `100vw × 100dvh` edge-to-edge
-  with `border: none`, `border-radius: 0`, `box-shadow: none`,
-  `overscroll-behavior: none`, safe-area internal padding only, and both
-  `html, body` `background-color` and `<meta name="theme-color">` matched
-  directly to `--paper` (`#fffdf8` light / `#1c1a16` dark) so the mobile status
-  bar blends invisibly into the resting sheet. `article.topic` uses
+- **Full-screen movable sheet of writing paper (`100vw × 100dvh`), zero chrome,
+  zero explicit like/unlike UX.** The entire viewport IS the warm sheet of
+  writing paper: `.wrap.pick`, `.pick-card`, `.deal`, and `article.topic` fill
+  `100vw × 100dvh` edge-to-edge with `border: none`, `border-radius: 0`,
+  `box-shadow: none`, `overscroll-behavior: none`, safe-area internal padding
+  only, and both `html, body` `background-color` and `<meta name="theme-color">`
+  matched directly to `--paper` (`#fffdf8` light / `#1c1a16` dark) so the mobile
+  status bar blends invisibly into the resting sheet. `article.topic` uses
   `overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain` around
-  an auto-margin `.topic-body` (`margin: auto`) with desktop font scaling gated
-  on `@media (min-width: 720px) and (min-height: 540px)` so normal cards stay
-  vertically centered while landscape phones (`844×390` / `844×320`) and zoomed
-  viewports never clip top or bottom lines. At rest strictly one crisp sheet is
+  an auto-margin `.topic-body` (`margin: auto`) with short-viewport scaling
+  (`@media (max-height: 420px)` tightening vertical padding floor to `20px` and
+  `line-height: 33px` on both `.topic`/`.opener` and `.underlay-sheet`/`.underlay-opener`)
+  and desktop font scaling gated on `@media (min-width: 720px) and (min-height: 540px)`
+  so normal cards fit with `0px` overflow across `390×844`, `844×390`, `844×320`,
+  and `1280×800`, while extreme zoom or extra-long copy never clips top or bottom
+  lines. At rest strictly one crisp sheet is
   visible (`.underlay-sheet` stays `visibility: hidden; opacity: 0;
-  aria-hidden="true"`), while active dragging slides the top `--paper` sheet
-  aside with a GPU-composited `::before` edge shadow (`--edge-alpha`) to reveal
+  aria-hidden="true"`), while active upward dragging glides the opaque top
+  `--paper` sheet straight up (`opacity: 1`, zero tilt, zero horizontal shift)
+  with a GPU-composited bottom-edge `::before` shadow (`--edge-alpha`) to reveal
   the real pre-staged upcoming English sheet (`snapshot.peekCard`) underneath
   before zero-flash promotion on commit. There are **zero** `<button>` elements,
-  **zero** `<a>` links, **zero** visible headers or subtitles (only a 1px
+  **zero** `<a>` links, **zero** `.swipe-stamp` elements or thumbs-up/down icons
+  anywhere in the DOM, **zero** visible headers or subtitles (only a 1px
   `.sr-only` `<h1>Chat Book</h1>` landmark), **zero** topic labels/tags/pills
   (no `.from`, `.source`, `.emoji`, `.status-pill`, or `.ai-tag`), and **zero**
   instructions, counters, persona bars, mic hints, or error banners on screen.
-- **Pure Tinder Left/Right Swipe on `.pick-card` with `touch-action: pan-y` and
-  `EDGE_GUARD_PX = 24`.** Touch and mouse-only pointer drag listeners are scoped
-  to `.pick-card` with `touch-action: pan-y` so vertical gestures never collide
-  with horizontal swipes, and touch starts within `24px` of the left or right
-  viewport edge are ignored so iOS Safari's edge Back/Forward gesture stays
-  conflict-free. After `AXIS_PX = 8`, axis lock requires clear horizontal intent
-  (`|dx| > |dy|`), moves the full-screen sheet 1:1 with gentle rotation (`±14deg`)
-  and 60fps text-free CSS-variable drag icons (`👍` / `👎` via `--like-alpha` /
-  `--pass-alpha`, `opacity: 0` at rest), commits **Right (`👍` + next)** at
-  `dx >= 72` or flick (`dx >= 34 && vx >= 0.42`) and **Left (`👎` + next)** at
-  `dx <= -72` or flick (`dx <= -34 && vx <= -0.42`), vetoes commit on opposing
-  reverse flicks (`vx <= -0.25` cancels right, `vx >= 0.25` cancels left),
-  marks `.underlay-sheet` `inert`, and resets `.deal` / `.underlay-sheet`
-  synchronously in `useLayoutEffect` to prevent any 1-frame flash,
-  flying out across a rotation-aware distance (`FLY_OUT_DEG = 18` X-projection
-  over `innerWidth × innerHeight` plus clearance) so even the rotated trailing
-  corner clears tall phones and wide desktops cleanly.
+- **Pure 1:1 Vertical Paper-Shift-Up on `.pick-card` with `touch-action: pan-x`
+  and `EDGE_GUARD_PX = 24`.** Touch and direct (`mouse` / `pen`) pointer drag
+  listeners are scoped to `.pick-card` with `touch-action: pan-x` so vertical
+  gestures drive paper shifts without horizontal Tinder swiping (and when
+  `article.topic` genuinely overflows under extreme zoom, boundary-aware touch
+  mode scrolls `topic.scrollTop` first before engaging paper shift at the
+  top/bottom scroll boundaries), and touch starts within `24px`
+  of the left or right viewport edge are ignored so iOS Safari's edge
+  Back/Forward gesture stays conflict-free. After `AXIS_PX = 8`, axis lock
+  requires clear vertical intent (`|dy| > |dx|`; horizontal drags release the
+  gesture untouched). Dragging upward (`dy < 0`) moves the full-screen sheet 1:1
+  vertically (`translate3d(0, dy, 0)`, zero X translation, zero rotation, solid
+  `opacity: 1`) while revealing `.underlay-sheet` underneath, and commits
+  **Shift Up (next sheet)** at `dy <= -68` (`SHIFT_COMMIT_PX = 68`) or an upward
+  flick (`dy <= -30 && vy <= -0.38`, `FLICK_MIN_PX = 30`, `FLICK_MIN_VY = 0.38`),
+  vetoing commit on opposing reverse-downward flicks (`vy >= 0.25`,
+  `REVERSE_CANCEL_VY = 0.25`), gliding off the top (`-(innerHeight + 80)px`,
+  clearing `.deal::before`'s cast shadow over `EXIT_MS = 230`), marking
+  `.underlay-sheet` `inert`, and resetting `.deal` / `.underlay-sheet`
+  synchronously in `useLayoutEffect` for zero-flash promotion
+  (including when `currentKey` stays unchanged at `MAX_DECK_HISTORY = 40`).
+  Dragging downward (`dy > 0`) when `deck.at > 0` commits **Back** at `dy >= 68`
+  or `dy >= 30 && vy >= 0.38` (vetoed if `vy <= -0.25`), snapping the drag and
+  entering the previous sheet immediately via `enterRise()` (`ENTER_MS = 180`,
+  zero blank-paper flash), or applies gentle elastic resistance
+  (`Math.min(36, dy * 0.18)`) and springs back (`SPRING_MS = 240`)
+  at `deck.at === 0`.
 - **Nothing on the page overflows the document viewport.** `html`, `body`,
   `#app`, `.wrap.pick`, `.pick-card`, and `.deal` maintain `0px` horizontal and
   vertical document scroll overflow across iPhone 14 (`390×844`), landscape
-  phone (`844×390`), and Desktop (`1280×800`).
+  phone (`844×390` and `844×320`), and Desktop (`1280×800`).
 - **All topics unified to natural spoken English.** Every seeded notebook pack,
   every bundled starter card (`fallbackCatalog.ts`), and every AI-generated
   ambient card (`opener`, `followups`, and `heard`) MUST be written in natural,
@@ -135,9 +151,9 @@ ignores it will look fine in review and be wrong in use:
   draws randomly from never-shown eligible seed topics first (checking both
   `shown[ref]` and `shownOpeners[sig]`), and only after every eligible card has
   been shown rotates randomly within the least-recently-shown bucket (~oldest
-  35%, min 3 cards) while preserving dislike suppression and like cooldowns.
-  Display history is recorded ONLY when a card actually becomes visible (never
-  for `peekCard` underlay or `goBack()`), persisted locally in
+  35%, min 3 cards) while preserving soft skip attenuation and engagement rest
+  cooldowns. Display history is recorded ONLY when a card actually becomes
+  visible (never for `peekCard` underlay or `goBack()`), persisted locally in
   `chatbook:v2:state` (`shown`, `shownOpeners`, `pendingShown`, opaque
   `userKey` for shared-browser user isolation), and synced per signed-in user
   via `kind: "shown"` in `POST /api/feedback/sync` into
@@ -152,7 +168,7 @@ Same shape as the sibling `money-diary`, deliberately.
   marks (`liked`, `disliked`, bounded `feedback`, idempotent `processedEventIds`,
   plus per-user `shown` history under `marks/shown/<24hex-sha256>.json` via
   `userKeyOf`, `loadUserShown`, `recordUserShownBatch`), refs, the Firestore
-  like history, and the module contract. Imports no module.
+  engagement history, and the module contract. Imports no module.
 - `src/modules/<id>/` — `pick` (`/`, `/api/pick`, `/api/catalog`), `notebook`,
   `marks` (`/api/marks`, `/api/feedback/sync`), `listen` (`/api/listen/status`,
   `/api/listen/suggest`). Only `pick` has a page.
@@ -179,9 +195,9 @@ Same shape as the sibling `money-diary`, deliberately.
   `Content-Type` + payload validation throwing `PoorNetworkError` /
   `NetworkTimeoutError` (`isTransientNetworkError`, `isCallerAbortError`,
   `isAuthError`, `isPoisonPillError`).
-- `client/src/data/` — strict React-free Data, Poor-Network & Offline Sync Layer
-  (`types.ts`, `fallbackCatalog.ts`, `storage.ts`, `persona.ts`, `scheduler.ts`,
-  `store.ts`).
+- `client/src/data/` — strict React-free Data, Dwell & Audio Steering,
+  Poor-Network & Offline Sync Layer (`types.ts`, `dwell.ts`,
+  `fallbackCatalog.ts`, `storage.ts`, `persona.ts`, `scheduler.ts`, `store.ts`).
 - `client/src/pages/Pick.tsx` & `client/src/components/TopicCard.tsx` — strict
   Presentation Layer. **Never** call `getPick`, `setMark`, `getCatalog`, or
   `fetch` directly from `Pick.tsx` or `TopicCard.tsx`; consume only
@@ -190,7 +206,7 @@ Same shape as the sibling `money-diary`, deliberately.
 **Runtime dependencies: one** (`minimist`). React compiles into `web/dist` at
 build time. Keep zero new runtime dependencies.
 
-### v2 Silent Offline & Poor-Network Data Layer, 👍/👎 Scheduling & Style Persona
+### v2 Silent Offline & Poor-Network Data Layer, Implicit Dwell + Room-Audio Steering & Style Persona
 
 - **0ms imperceptible foreground & bundled English starter deck.**
   `createChatBookStore` deals synchronously in `0ms` from persisted
@@ -200,42 +216,66 @@ build time. Keep zero new runtime dependencies.
   `builtin:*` cards) when offline, or after a `250ms` (`DEFAULT_COLD_START_GRACE_MS`)
   grace window if `GET /api/catalog` is slow, hanging, or failing — so the user
   never stares at a blank screen on 2G, lie-fi, or captive Wi-Fi. `builtin:*`
-  feedback updates local suppression, cooldowns, and persona immediately without
-  entering `pendingSync`, and when `/api/catalog` hydrates in the background it
-  silently upgrades upcoming draws (including `snapshot.peekCard`) without
-  snapping or replacing the active sheet on screen.
+  implicit signals update local suppression, cooldowns, and persona immediately
+  without entering `pendingSync`, and when `/api/catalog` hydrates in the
+  background it silently upgrades upcoming draws (including `snapshot.peekCard`)
+  without snapping or replacing the active sheet on screen.
 - **Single-flight connectivity coordinator & durable outbox.** Store hydration,
-  feedback sync, and ambient listening share one connectivity state machine
-  (`online | degraded | probing | auth_paused`) via `store.reportNetworkDegraded()`
-  and `store.probeReconnect()`. Transient errors (`isTransientNetworkError`:
-  timeout, `TypeError`, `408`/`429`/`5xx`, captive-portal HTML/malformed JSON)
-  flip `online = false` (`degraded`) silently with zero `.err` UI, pause timers
-  while `document.hidden` is true, and probe `/api/catalog` via single-flight
-  Full-Jitter exponential backoff (`3s -> 60s`, `[min(200ms, 20% * cap), cap]`
-  floor) plus `250ms`-debounced wakeups on `window` `online` (probing
-  `/api/catalog` before flipping `online = true`), `document`
-  `visibilitychange` (visible), `window` `pageshow`, and guarded
-  `navigator.connection` `change`. `flushPendingSync` pauses without dropping
-  items on `401`/`403` (`auth_paused`), isolates and drops permanent `4xx`
-  poison-pill events, and fires a standalone bounded `keepalive: true`
-  (`<= 20` events, `<= 16 KiB`) flush on `visibilitychange(hidden)` and
-  `pagehide` (bypassing stuck non-keepalive flushes even while `degraded` or
-  `probing`) so swipes survive immediate phone lock. `computePeekCard` and
-  `dealLocalIntoDeck` exclude `currentRef` to prevent back-to-back self-repeat.
-- **Subtle, non-absolute 👍 / 👎 swipe weighting & continuous style drift.**
-  Swiping right (`ArrowRight` or right drag) flies the sheet right, calls
-  idempotent `store.setFeedback(card, "like")` (so going Back and swiping right
-  again keeps the card liked without resetting cooldowns or enqueuing duplicate
-  sync ops), rests the card smoothly from `LIKED_FRESH_WEIGHT = 0.18` up to a
-  gentle `LIKED_STEADY_WEIGHT = 1.42` (`0.20` -> `1.5` on server, tolerating
-  clock skew up to `60s`) over `LIKE_COOLDOWN_DRAWS = 8` /
-  `LIKE_COOLDOWN_MS = 20 min` via a smoothstep curve (no binary cliff), and
-  advances via `store.goForward()`. Swiping left (`ArrowLeft` or left drag)
-  flies the sheet left, records `dislike`, softly attenuates exact
-  (`DISLIKE_CARD_WEIGHT = 0.22`) and `>= 0.65` similar
-  (`SIMILAR_DISLIKE_WEIGHT = 0.48`) openers without absolute `0%` bans, and
-  advances. Offline actions queue idempotent events and replay via
-  `POST /api/feedback/sync` on reconnect.
+  implicit engagement sync, and ambient listening share one connectivity state
+  machine (`online | degraded | probing | auth_paused`) via
+  `store.reportNetworkDegraded()` and `store.probeReconnect()`. Transient errors
+  (`isTransientNetworkError`: timeout, `TypeError`, `408`/`429`/`5xx`,
+  captive-portal HTML/malformed JSON) flip `online = false` (`degraded`)
+  silently with zero `.err` UI, pause timers while `document.hidden` is true,
+  and probe `/api/catalog` via single-flight Full-Jitter exponential backoff
+  (`3s -> 60s`, `[min(200ms, 20% * cap), cap]` floor) plus `250ms`-debounced
+  wakeups on `window` `online` (probing `/api/catalog` before flipping
+  `online = true`), `document` `visibilitychange` (visible), `window`
+  `pageshow`, and guarded `navigator.connection` `change`. `flushPendingSync`
+  pauses without dropping items on `401`/`403` (`auth_paused`), isolates and
+  drops permanent `4xx` poison-pill events, and fires a standalone bounded
+  `keepalive: true` (`<= 20` events, `<= 16 KiB`) flush on
+  `visibilitychange(hidden)` and `pagehide` (bypassing stuck non-keepalive
+  flushes even while `degraded` or `probing`) so engagement marks survive
+  immediate phone lock. `computePeekCard` and `dealLocalIntoDeck` exclude
+  `currentRef` to prevent back-to-back self-repeat.
+- **Implicit visible dwell-time + live room-audio engagement steering
+  (`client/src/data/dwell.ts`, `store.ts`).** There are zero explicit like/unlike
+  controls anywhere in the UI. Instead, `store.ts` maintains a visible-only
+  leading-edge monotonic stopwatch (`performance.now()`, or injected `deps.now`
+  in tests) for the active sheet, pausing whenever `document.hidden` is true,
+  on `pagehide`, or while `setInteractionLocked(true)` is active (during paper
+  drag, spring-back, and `EXIT_MS` fly-out), and resuming only when both
+  `documentVisible` and `!interactionLocked` hold so neither a locked phone nor
+  a held drag accumulates false dwell. When `createAmbientController` confirms
+  room speech (`onSpeechDetected` — fired immediately when `SpeechMonitor` VAD
+  measures speech, or after non-quiet server confirmation when `SpeechMonitor`
+  fails open unmeasured), `store.recordAmbientSpeech()`
+  marks `audioHeardOnCard = true` and opportunistically settles positive
+  engagement in the background once visible dwell reaches
+  `ENGAGE_WITH_AUDIO_MIN_MS = 8_000` (without auto-turning the sheet or
+  invalidating the pre-staged `stagedLead` underlay). When the user shifts the
+  leading-edge sheet up (`store.goForward()` / `store.advanceWithDwell()`),
+  `classifyCardDwell(visibleMs, audioHeardOnCard)` classifies unsettled cards:
+  - **Quick skip (`visibleMs < 3_500` and `!audioHeardOnCard`)**: records
+    implicit `"dislike"`, softly attenuating exact (`DISLIKE_CARD_WEIGHT = 0.22`)
+    and `>= 0.65` similar (`SIMILAR_DISLIKE_WEIGHT = 0.48`) openers without
+    absolute `0%` bans.
+  - **Neutral middle zone (`3_500..14_000ms` without speech, or `< 8_000ms` with
+    speech)**: records no feedback and causes zero artificial taste shift.
+  - **Sustained engagement (`visibleMs >= 14_000`, or `audioHeardOnCard &&
+    visibleMs >= 8_000`)**: records idempotent implicit `"like"`, resting the
+    card smoothly from `LIKED_FRESH_WEIGHT = 0.18` up to
+    `LIKED_STEADY_WEIGHT = 1.42` (`0.20` -> `1.5` on server, tolerating clock
+    skew up to `60s`) over `LIKE_COOLDOWN_DRAWS = 8` /
+    `LIKE_COOLDOWN_MS = 20 min` via a smoothstep curve.
+  Walking backward (`goBack()`), stepping forward across already-visited
+  history cards (`deck.at < deck.cards.length - 1`), and background deck
+  sanitization (`purgeNonEnglishFromDeck()`) preserve the leading-edge card's
+  dwell state and never classify history navigation as a skip; preserving
+  `stagedLead` across implicit settlement ensures `.underlay-sheet` promotes
+  with zero text swap or flash. Offline signals queue idempotent events and
+  replay via `POST /api/feedback/sync` on reconnect.
 - **Silent User Style Persona & laterally divergent ambient-voice undercurrent.**
   Once `totalLikes + totalDislikes >= 2`, `inferUserPersona` computes a
   cumulative style profile silently in `chatbook:v2:state` (never rendered on
@@ -250,29 +290,36 @@ build time. Keep zero new runtime dependencies.
   fresh divergence). `selectNextLocalCard` wraps `seedPool` independently of
   `aiBank` and blends `aiBank` under a soft decaying probability share
   (`MAX_AMBIENT_POOL_SHARE = 0.20`, damped by `AI_CONSECUTIVE_DAMPING = 0.35`
-  back-to-back), while `buildListenPrompt` (`temperature: 0.9`) forbids echoing
-  the current subject and steers at least 2 of 3 suggestions into fresh life
-  domains plus 1 oblique two-hop lateral leap.
+  back-to-back), while `buildListenPrompt` (`temperature: 0.9`) uses implicit
+  dwell/audio cues (*"Topics where the table paused and talked"* and *"Topics
+  shifted past quickly"*), forbids echoing the current subject, and steers at
+  least 2 of 3 suggestions into fresh life domains plus 1 oblique two-hop
+  lateral leap.
 
 ### The deck, keyboard shortcuts, and continuous ambient listening
 
-- **Back walks history; forward walks forward and draws at the leading edge.**
-- **Desktop keyboard shortcuts.** `ArrowRight` likes and flies right to the next
-  sheet; `ArrowLeft` passes and flies left to the next sheet; `ArrowUp` or
-  `Backspace` goes back; `ArrowDown` or `Space` advances neutrally without
-  recording feedback (shortcuts no-op while a drag is active).
+- **Back walks history; forward shifts up and draws at the leading edge.**
+- **Desktop keyboard shortcuts.** `ArrowDown`, `Space`, or `ArrowRight` shifts
+  the active sheet up to the next topic (evaluating leading-edge visible dwell);
+  `ArrowUp`, `Backspace`, or `ArrowLeft` goes back neutrally (shortcuts no-op
+  while a drag or sheet transition is active).
 - **Silent, connectivity-gated continuous ambient listening.** Zero Listen/Record
   button and zero `.mic-hint` banner anywhere on screen (explicit mic denial
   degrades silently leaving the sheet untouched; iOS Safari gesture-gated
   autoplay recovers on the user's first natural tap or swipe on the sheet).
-  `createAmbientController` skips silent windows via `SpeechMonitor`, encodes
-  compact `~20 kbps` speech windows (with a `+3000ms` post-`stop()` hang
-  watchdog in `recordAudioWindow`), notifies the store via `onAuthPaused` ->
-  `store.reportAuthPaused()` on `401`/`403`/`opaqueredirect` (zero retry timers)
-  and via `onNetworkDegraded` on transient failures so mic capture tears down
-  immediately while degraded/offline, retries `getListenStatus()` automatically on
+  `createAmbientController` skips measured-silent windows via `SpeechMonitor`,
+  notifies `onSpeechDetected` -> `store.recordAmbientSpeech()` immediately when
+  local VAD measures speech (`activity.measured && activity.hasSpeech`) or after
+  `/api/listen/suggest` confirms non-quiet speech (`!result.quiet &&
+  result.cards.length > 0`) under unmeasured fail-open, encodes compact
+  `~20 kbps` speech windows
+  (with a `+3000ms` post-`stop()` hang watchdog in `recordAudioWindow`),
+  notifies the store via `onAuthPaused` -> `store.reportAuthPaused()` on
+  `401`/`403`/`opaqueredirect` (zero retry timers) and via `onNetworkDegraded`
+  on transient failures so mic capture tears down immediately while
+  degraded/offline, retries `getListenStatus()` automatically on
   `setOnline(true)` even if the app cold-launched offline in a subway, defers
-  incoming cards while a drag or fly-out animation is active
+  incoming cards while a drag or shift animation is active
   (`dragRef.current !== null || busy.current`, flushing immediately on release
   or `window` `blur`), **never** auto-turns or replaces an active displayed
   sheet and **never** forces a fixed N-card voice block onto `deck.cards`
@@ -283,7 +330,7 @@ build time. Keep zero new runtime dependencies.
   `/api/listen/suggest`, and delivers English suggestions into
   `store.ingestAmbientSuggestions(...)`.
 
-### Storage & Firestore like history
+### Storage & Firestore engagement history
 
 `GCS_BUCKET` → Cloud Storage; `S3_BUCKET` → S3 (`sigv4.ts`); neither → `data/`.
 `marks/index.json` is serialised in-process by `writeQueue` and normalizes both
@@ -296,9 +343,15 @@ throttles CPU after response) and never rejects; `requestUser` trusts
 
 - **A freshly-pushed pack is invisible for up to 10 minutes.** `?fresh=1` on any
   URL drops the in-memory cache.
-- **Server `pnpm typecheck` compiles `src/test/e2e/*.spec.ts` under `lib: ["ES2022"]` (no DOM).**
-  Declare narrow local browser types inside `*.spec.ts` rather than widening
-  `tsconfig.json`'s `lib`.
+- **Server `pnpm typecheck` compiles `src/test/e2e/*.spec.ts` under `lib: ["ES2022"]` (no DOM, `NodeNext`).**
+  Use `.js` relative import specifiers (e.g. `./helpers.js`) and declare narrow
+  local browser types inside `*.spec.ts` rather than widening `tsconfig.json`'s
+  `lib`.
+- **Keyboard shift-up animates over `EXIT_MS = 230ms` unless reduced motion is active.**
+  Under full motion, `commitShiftUp()` locks `busy.current` during the `230ms`
+  upward glide before promoting the next sheet; E2E tests running tight multi-step
+  keyboard loops should either `await expect(opener).not.toHaveText(prev)`
+  between presses or enable `page.emulateMedia({ reducedMotion: "reduce" })`.
 - **WebKit synthetic touch events.** `new Touch(...)` throws `Illegal constructor`
   in WebKit; dispatch `new Event(type, { bubbles: true, cancelable: true })` with
   `Object.defineProperty` for `changedTouches`, `touches`, and `targetTouches`.

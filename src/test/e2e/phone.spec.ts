@@ -5,10 +5,10 @@
  * Verifies:
  *  1. Zero horizontal or vertical document overflow (`x === 0`, `y === 0`).
  *  2. Pure zero-chrome DOM: zero `<button>`, zero `<a>`, zero `<header>`, zero
- *     topic labels/tags/pills, zero hints/counters/persona-bar/mic-hint/errors,
- *     `<meta name="theme-color">` matched to `--paper` (`#fffdf8` / `#1c1a16`),
- *     positive visible-DOM allowlist (`.topic .opener` only, `>= 24px` font-size
- *     floor), and icon-only drag stamps (`👍` / `👎`) hidden at rest (`opacity: 0`).
+ *     topic labels/tags/pills, zero `.swipe-stamp` or `👍`/`👎` icons anywhere in
+ *     DOM, zero hints/counters/persona-bar/mic-hint/errors, `<meta name="theme-color">`
+ *     matched to `--paper` (`#fffdf8` / `#1c1a16`), and positive visible-DOM
+ *     allowlist (`.topic .opener` only, `>= 24px` font-size floor).
  *  3. `article.topic` fills the entire `100vw x 100dvh` viewport edge-to-edge
  *     with `border-radius: 0px`, `box-shadow: none`, and centered readable copy.
  *  4. Max-length (`220`-char opener, omitting follow-up lines) English cards
@@ -52,6 +52,7 @@ interface LocalElement {
 declare const document: {
   documentElement: Measurable;
   body: {
+    textContent: string | null;
     querySelectorAll(selector: string): ArrayLike<LocalElement>;
   };
   querySelector(selector: string): LocalElement | null;
@@ -84,7 +85,7 @@ test("the full-screen writing paper sheet has 0px scroll overflow in EITHER dire
   expect(over.y).toBe(0);
 });
 
-test("the app renders a pure full-screen paper sheet with zero buttons, links, tags, hints, or small text and paper-matched theme-color", async ({
+test("the app renders a pure full-screen paper sheet with zero buttons, links, stamps, thumbs, tags, hints, or small text and paper-matched theme-color", async ({
   page,
 }) => {
   await isolateTestState(page);
@@ -99,6 +100,7 @@ test("the app renders a pure full-screen paper sheet with zero buttons, links, t
   await expect(page.locator(".card-actions")).toHaveCount(0);
   await expect(page.locator(".strip")).toHaveCount(0);
   await expect(page.locator(".swipe-hint")).toHaveCount(0);
+  await expect(page.locator(".swipe-stamp")).toHaveCount(0);
   await expect(page.locator(".pick-count")).toHaveCount(0);
   await expect(page.locator(".persona-bar")).toHaveCount(0);
   await expect(page.locator(".persona-reset")).toHaveCount(0);
@@ -114,7 +116,14 @@ test("the app renders a pure full-screen paper sheet with zero buttons, links, t
     page.locator('[role="button"], [role="link"], input, select, textarea, small')
   ).toHaveCount(0);
 
-  // <meta name="theme-color"> blends seamlessly with --paper in light and dark modes (Locked Decision 1 / A-P2-3).
+  // Zero 👍 or 👎 text anywhere in the DOM.
+  const hasThumbsInDom = await page.evaluate(() => {
+    const text = document.body.textContent ?? "";
+    return text.includes("\u{1F44D}") || text.includes("\u{1F44E}");
+  });
+  expect(hasThumbsInDom).toBe(false);
+
+  // <meta name="theme-color"> blends seamlessly with --paper in light and dark modes.
   const themeColors = await page.evaluate(() => {
     const light = document
       .querySelector('meta[name="theme-color"][media="(prefers-color-scheme: light)"]')
@@ -126,13 +135,7 @@ test("the app renders a pure full-screen paper sheet with zero buttons, links, t
   });
   expect(themeColors).toEqual({ light: "#fffdf8", dark: "#1c1a16" });
 
-  // Drag stamps are icon-only and hidden at rest.
-  await expect(page.locator(".swipe-stamp.like")).toHaveText("👍");
-  await expect(page.locator(".swipe-stamp.pass")).toHaveText("👎");
-  await expect(page.locator(".swipe-stamp.like")).toHaveCSS("opacity", "0");
-  await expect(page.locator(".swipe-stamp.pass")).toHaveCSS("opacity", "0");
-
-  // Positive visible-DOM allowlist (`.topic .opener` only) & >= 24px font-size floor (C-P2-5).
+  // Positive visible-DOM allowlist (`.topic .opener` only) & >= 24px font-size floor.
   const domAudit = await page.evaluate(() => {
     const violations: string[] = [];
     const nodes = document.body.querySelectorAll("*");
@@ -157,12 +160,6 @@ test("the app renders a pure full-screen paper sheet with zero buttons, links, t
       }
 
       const cs = getComputedStyle(el);
-      if (el.matches(".swipe-stamp") || el.closest(".swipe-stamp")) {
-        if (Number(cs.opacity) !== 0) {
-          violations.push(`swipe-stamp visible at rest (opacity=${cs.opacity})`);
-        }
-        continue;
-      }
       if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) === 0) {
         continue;
       }

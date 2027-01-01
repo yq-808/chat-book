@@ -2,7 +2,7 @@
  * Shared Playwright E2E route isolation & deterministic startup helpers.
  *
  * All Playwright workers share one local E2E server (`DATA_DIR`), and every
- * page load now records per-user `shown` history via `POST /api/feedback/sync`
+ * page load records per-user `shown` history via `POST /api/feedback/sync`
  * (`kind: "shown"`). Intercepting `/api/catalog`, `/api/feedback/sync`, and
  * `/api/marks` prevents parallel workers from polluting the shared server store
  * (`marks/index.json` and `marks/shown/<userKey>.json`) and prevents the 250ms
@@ -22,6 +22,12 @@ export interface SyncedEvent {
 export interface IsolateTestStateOptions {
   /** Override `coldStartGraceMs` via `window.__CHATBOOK_STORE_CONFIG__` (default `5000`; pass `null` to skip). */
   coldStartGraceMs?: number | null;
+  /** Optional fast implicit quick-skip threshold override (ms) for deterministic E2E tests. */
+  quickSkipMaxMs?: number;
+  /** Optional fast implicit engage dwell threshold override (ms) for deterministic E2E tests. */
+  engageMinMs?: number;
+  /** Optional fast implicit engage-with-audio dwell threshold override (ms) for deterministic E2E tests. */
+  engageWithAudioMinMs?: number;
   /** Cap catalog cards returned by `/api/catalog`. */
   maxCards?: number;
   /** Server-side `shown` map returned by `/api/catalog` (default `{}`). */
@@ -47,17 +53,30 @@ export async function isolateTestState(
   const userKey = opts.userKey ?? "e2e000000000000000000001";
   const initialShown = opts.initialShown ?? {};
 
+  const storeCfg: Record<string, number> = {};
   if (opts.coldStartGraceMs !== null) {
-    const graceMs = opts.coldStartGraceMs ?? 5_000;
-    await page.addInitScript((ms: number) => {
+    storeCfg.coldStartGraceMs = opts.coldStartGraceMs ?? 5_000;
+  }
+  if (typeof opts.quickSkipMaxMs === "number") {
+    storeCfg.quickSkipMaxMs = opts.quickSkipMaxMs;
+  }
+  if (typeof opts.engageMinMs === "number") {
+    storeCfg.engageMinMs = opts.engageMinMs;
+  }
+  if (typeof opts.engageWithAudioMinMs === "number") {
+    storeCfg.engageWithAudioMinMs = opts.engageWithAudioMinMs;
+  }
+
+  if (Object.keys(storeCfg).length > 0) {
+    await page.addInitScript((overrides: Record<string, number>) => {
       const g = globalThis as unknown as {
         __CHATBOOK_STORE_CONFIG__?: Record<string, number>;
       };
       g.__CHATBOOK_STORE_CONFIG__ = {
-        coldStartGraceMs: ms,
+        ...overrides,
         ...(g.__CHATBOOK_STORE_CONFIG__ ?? {}),
       };
-    }, graceMs);
+    }, storeCfg);
   }
 
   await page.route("**/api/catalog", async (route) => {

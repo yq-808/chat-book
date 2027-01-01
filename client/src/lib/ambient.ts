@@ -176,6 +176,7 @@ export function createBrowserAmbientDeps(options: {
 
 export interface AmbientCallbacks {
   onSuggestions: (result: ListenSuggestResponse, toneEpoch: number) => void;
+  onSpeechDetected?: () => void;
   onMicStatus?: (status: AmbientMicStatus) => void;
   onNetworkDegraded?: () => void;
   onAuthPaused?: () => void;
@@ -368,7 +369,8 @@ export function createAmbientController<TStream = unknown>(
 
   async function analyzeWindow(
     token: number,
-    recorded: AmbientRecordedWindow
+    recorded: AmbientRecordedWindow,
+    localSpeechConfirmed = false
   ): Promise<void> {
     if (!isActive()) return;
     const requestEpoch = toneEpoch;
@@ -410,6 +412,9 @@ export function createAmbientController<TStream = unknown>(
       cooldownUntil = 0;
       if (result.quiet) return;
 
+      if (!localSpeechConfirmed && result.cards.length > 0) {
+        callbacks.onSpeechDetected?.();
+      }
       previousHeard = result.heard;
       callbacks.onSuggestions(result, requestEpoch);
     } catch (err) {
@@ -465,10 +470,18 @@ export function createAmbientController<TStream = unknown>(
 
       const activity = monitor.consumeWindowActivity();
       if (shouldSkipWindow(recorded, activity, minRecordMs, minAudioBytes)) continue;
+      const localSpeechConfirmed = activity.measured && activity.hasSpeech;
+      if (localSpeechConfirmed) {
+        callbacks.onSpeechDetected?.();
+      }
       if (now() < cooldownUntil) continue;
       if (inFlightEpoch === toneEpoch) continue;
 
-      void analyzeWindow(token, recorded as AmbientRecordedWindow);
+      void analyzeWindow(
+        token,
+        recorded as AmbientRecordedWindow,
+        localSpeechConfirmed
+      );
     }
   }
 
