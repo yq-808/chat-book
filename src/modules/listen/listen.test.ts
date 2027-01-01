@@ -152,16 +152,20 @@ test("sanitizes persona (incl. styleTags & avoidedStyles) and encodes balanced e
     userPersona: persona,
   });
 
-  assert.match(prompt, /conversational CLUE,\s*NOT as a rigid fence/i);
-  assert.match(prompt, /1-2 context-grounded bridges/i);
-  assert.match(prompt, /1-2 divergent,\s*serendipitous topic pivots/i);
+  assert.match(prompt, /Lateral-Divergence Rule/i);
+  assert.match(prompt, /Do NOT re-ask about the exact topic/i);
+  assert.match(prompt, /completely fresh, unrelated life domains/i);
+  assert.match(prompt, /oblique two-hop lateral leap/i);
+  assert.match(prompt, /faint atmospheric clue/i);
+  assert.match(prompt, /Never sound like you were eavesdropping/i);
+  assert.match(LISTEN_SYSTEM_INSTRUCTION, /diverge sideways/i);
 
   assert.match(prompt, /Light & playful · Hypotheticals/);
   assert.match(prompt, /preferred styles=Warm-ups, Playful/);
-  assert.match(prompt, /Strongly AVOID these disliked themes\/categories: Work Politics/);
-  assert.match(prompt, /Strongly AVOID these disliked opener styles:/);
+  assert.match(prompt, /Lightly dial back \(do not hard-ban\) these less-favored themes: Work Politics/);
+  assert.match(prompt, /Lightly dial back \(do not hard-ban\) these less-favored opener styles:/);
   assert.match(prompt, /What do you do all day at work\?/);
-  assert.match(prompt, /generate fresh variations in spirit rather than repeating these right away/i);
+  assert.match(prompt, /draw subtle inspiration from the mood rather than repeating these right away/i);
   assert.match(prompt, /If you had a free year anywhere, where would you live\?/);
 });
 

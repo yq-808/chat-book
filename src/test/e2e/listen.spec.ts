@@ -4,15 +4,20 @@
  * Stubs `mediaDevices`, `MediaRecorder`, `AudioContext`/`AnalyserNode`, and
  * `permissions.query` deterministically in the browser and intercepts
  * `/api/listen/status` + `/api/listen/suggest` to verify continuous rolling
- * windows, silence skipping, quiet-room & 503 silent resilience, manual-read
- * grace period queueing without flashing over the active sheet, iOS Safari
- * gesture-gated autoplay + suspended `AudioContext` recovery via natural sheet
- * interaction, `permissions.query` unsupported (`"unknown"`) elapsed-time
- * classification, `visibilitychange` pause/resume, and silent mic-denial
- * degradation (`0` `.mic-hint`, `0` `.err`, `0` `<button>`).
+ * windows, silence skipping, quiet-room & 503 silent resilience, zero auto-turn
+ * background folding into `aiBank` + `ambientCues`, iOS Safari gesture-gated
+ * autoplay + suspended `AudioContext` recovery via natural sheet interaction,
+ * `permissions.query` unsupported (`"unknown"`) elapsed-time classification,
+ * `visibilitychange` pause/resume, and silent mic-denial degradation (`0`
+ * `.mic-hint`, `0` `.err`, `0` `<button>`).
  */
 
 import { expect, test, type Page } from "@playwright/test";
+import { isolateTestState } from "./helpers.js";
+
+test.beforeEach(async ({ page }) => {
+  await isolateTestState(page);
+});
 
 interface Measurable {
   scrollWidth: number;
@@ -59,6 +64,23 @@ const aiCard = (
   liked: false,
   topic: { id, opener, followups: [followup], depth: "medium", note: "1 / 1" },
 });
+
+interface StoredListenState {
+  aiBank?: Array<{ ref: string; topic: { opener: string } }>;
+  aiMeta?: Record<string, string>;
+  ambientCues?: Array<{ heard: string; at: string }>;
+}
+
+async function readStoredListenState(page: Page): Promise<StoredListenState | null> {
+  return page.evaluate(() => {
+    const raw = (
+      globalThis as unknown as {
+        localStorage?: { getItem(k: string): string | null };
+      }
+    ).localStorage?.getItem("chatbook:v2:state");
+    return raw ? (JSON.parse(raw) as StoredListenState) : null;
+  });
+}
 
 const overflow = (page: Page) =>
   page.evaluate(() => ({
@@ -122,7 +144,6 @@ async function installFakeMic(page: Page, opts: FakeMicOpts = {}): Promise<void>
       backoffMaxMs: 600,
       vadSampleMs: 25,
       minActiveFrames: 2,
-      manualReadGraceMs: 4000,
     };
 
     let speaking = cfg.initialSpeech ?? true;
@@ -333,21 +354,29 @@ test("(a) auto-starts continuous ambient listening, runs >=2 cycles, renders pur
   expect(calls[1]?.xrw).toBe("XMLHttpRequest");
   expect(calls[1]?.body.previousHeard).toBe("heard cycle 1");
 
-  await expect(page.locator(".topic .opener")).toContainText("AI cycle");
+  // Active sheet must NEVER auto-flip and never splice a fixed AI block over upcoming swipes:
+  // incoming AI ideas and room cues fold silently into `aiBank` + `ambientCues` in localStorage.
+  await expect(page.locator(".topic .opener")).toHaveText(initialFixture);
   await expect(page.locator(".pick-count")).toHaveCount(0);
   await expect(page.locator(".topic .from")).toHaveCount(0);
   await expect(page.locator(".topic .ai-tag")).toHaveCount(0);
+  await expect(page.locator(".topic .next")).toHaveCount(0);
 
-  // Walk queued AI ideas forward, and walk back to recover the original fixture sheet.
-  const currentAi = await page.locator(".topic .opener").innerText();
+  await expect
+    .poll(async () => (await readStoredListenState(page))?.aiBank?.length ?? 0, {
+      timeout: 5_000,
+    })
+    .toBeGreaterThanOrEqual(2);
+  const storedAfterAmbient = await readStoredListenState(page);
+  expect(
+    (storedAfterAmbient?.ambientCues ?? []).some((c) => c.heard.includes("heard cycle"))
+  ).toBe(true);
+
+  // Advancing manually moves cleanly to a fresh card and ArrowUp recovers `initialFixture`.
   await page.keyboard.press("ArrowDown");
-  await expect(page.locator(".topic .opener")).not.toHaveText(currentAi);
-
-  await expect(async () => {
-    if ((await page.locator(".topic .opener").innerText()) === initialFixture) return;
-    await page.keyboard.press("ArrowUp");
-    throw new Error("walking back to initial fixture card");
-  }).toPass({ timeout: 5_000 });
+  await expect(page.locator(".topic .opener")).not.toHaveText(initialFixture);
+  await page.keyboard.press("ArrowUp");
+  await expect(page.locator(".topic .opener")).toHaveText(initialFixture);
 
   const over = await overflow(page);
   expect(over.x).toBe(0);
@@ -381,6 +410,7 @@ test("(b) skips silent windows and fires suggest once speech amplitude starts", 
 
   await page.goto("/");
   await expect(page.locator(".topic .opener")).toContainText("FIXTURE");
+  const initialFixture = await page.locator(".topic .opener").innerText();
   await page.waitForTimeout(750);
   expect(count).toBe(0);
 
@@ -391,7 +421,20 @@ test("(b) skips silent windows and fires suggest once speech amplitude starts", 
   });
 
   await expect.poll(() => count, { timeout: 5_000 }).toBeGreaterThanOrEqual(1);
-  await expect(page.locator(".topic .opener")).toHaveText("AI after speech started");
+  // Active sheet stays calmly on screen (no auto-flip); speech suggestion folds silently into aiBank + ambientCues.
+  await expect(page.locator(".topic .opener")).toHaveText(initialFixture);
+  await expect
+    .poll(
+      async () =>
+        (await readStoredListenState(page))?.aiBank?.some((c) => c.ref === "ai:sp1") ?? false,
+      { timeout: 3_000 }
+    )
+    .toBe(true);
+  expect(
+    ((await readStoredListenState(page))?.ambientCues ?? []).some(
+      (c) => c.heard === "Late night noodles"
+    )
+  ).toBe(true);
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });
@@ -479,14 +522,26 @@ test("(c) leaves active sheet untouched on quiet: true and silently backs off on
   await expect(page.locator(".topic .opener")).toHaveText(initialOpener);
   await expect(page.locator(".err")).toHaveCount(0);
 
+  const res3 = page.waitForResponse(
+    (res) => res.url().includes("/api/listen/suggest") && res.status() === 200
+  );
   releaseThird();
-  await expect(page.locator(".topic .opener")).toHaveText("AI recovered cleanly");
+  await res3;
+  // Recovered AI card folds silently into aiBank without auto-flipping the active sheet.
+  await expect(page.locator(".topic .opener")).toHaveText(initialOpener);
+  await expect
+    .poll(
+      async () =>
+        (await readStoredListenState(page))?.aiBank?.some((c) => c.ref === "ai:rec1") ?? false,
+      { timeout: 3_000 }
+    )
+    .toBe(true);
   await expect(page.locator(".err")).toHaveCount(0);
   expect(pageErrors).toEqual([]);
   expect(consoleErrors.filter((e) => !/Failed to load resource.*503/i.test(e))).toEqual([]);
 });
 
-test("(d) manual sheet advance enters read-grace so incoming ambient cards queue ahead without replacing the active sheet, keeping mic stream alive", async ({
+test("(d) incoming ambient cards never auto-turn the active sheet and fold silently into aiBank while keeping mic stream alive", async ({
   page,
 }) => {
   const { pageErrors, consoleErrors } = trackErrors(page);
@@ -530,26 +585,25 @@ test("(d) manual sheet advance enters read-grace so incoming ambient cards queue
     )
     .toBe(1);
 
-  // User advances manually (`lastManualNavAt` enters 4s `manualReadGraceMs`).
+  // User advances manually to a second fixture sheet.
   await page.keyboard.press("ArrowDown");
   await expect(page.locator(".topic .opener")).not.toHaveText(firstFixture);
   const secondFixture = await page.locator(".topic .opener").innerText();
 
-  // Speech starts while user is reading `secondFixture`.
+  // Register response listener before enabling speech so fast windows never race (C-P2-3).
+  const suggestRes = page.waitForResponse(
+    (res) => res.url().includes("/api/listen/suggest") && res.status() === 200
+  );
   await page.evaluate(() => {
     (
       globalThis as unknown as { __CHATBOOK_FAKE_MIC__?: FakeMicApi }
     ).__CHATBOOK_FAKE_MIC__?.setSpeech(true);
   });
-
-  const suggestRes = page.waitForResponse(
-    (res) => res.url().includes("/api/listen/suggest") && res.status() === 200
-  );
   await suggestRes;
   expect(suggestCalls).toBeGreaterThanOrEqual(1);
 
-  // Stop speech so subsequent cycles don't overwrite the queued batch, and verify
-  // `secondFixture` stayed calmly on screen without flashing away!
+  // Stop speech and verify `secondFixture` stayed calmly on screen without auto-flipping,
+  // while the ambient card + cue folded silently into background `aiBank` + `ambientCues`.
   await page.evaluate(() => {
     (
       globalThis as unknown as { __CHATBOOK_FAKE_MIC__?: FakeMicApi }
@@ -557,10 +611,13 @@ test("(d) manual sheet advance enters read-grace so incoming ambient cards queue
   });
   await page.waitForTimeout(120);
   await expect(page.locator(".topic .opener")).toHaveText(secondFixture);
-
-  // Advancing to the next sheet reveals the queued ambient suggestion cleanly.
-  await page.keyboard.press("ArrowDown");
-  await expect(page.locator(".topic .opener")).toHaveText("AI queued during read grace");
+  await expect
+    .poll(
+      async () =>
+        (await readStoredListenState(page))?.aiBank?.some((c) => c.ref === "ai:grace1") ?? false,
+      { timeout: 3_000 }
+    )
+    .toBe(true);
 
   const afterCalls = await page.evaluate(
     () =>
@@ -640,9 +697,17 @@ test("(e) iOS Safari unknown-permission fast NotAllowedError + suspended AudioCo
   expect(callsAfterDownOnly).toBe(1);
 
   // Tapping the full-screen paper sheet dispatches pointerup/click -> acquires stream & resumes AudioContext.
+  const initialOpener = await page.locator(".topic .opener").innerText();
   await page.locator(".pick-card").click();
   await expect.poll(() => bodies.length, { timeout: 6_000 }).toBeGreaterThanOrEqual(1);
-  await expect(page.locator(".topic .opener")).toHaveText("AI AFTER GESTURE");
+  await expect(page.locator(".topic .opener")).toHaveText(initialOpener);
+  await expect
+    .poll(
+      async () =>
+        (await readStoredListenState(page))?.aiBank?.some((c) => c.ref === "ai:g1") ?? false,
+      { timeout: 3_000 }
+    )
+    .toBe(true);
 
   const ctxState = await page.evaluate(
     () =>
@@ -717,7 +782,11 @@ test("(g) suspended AudioContext fails open before tap and visibilitychange paus
   await page.goto("/");
   await expect(page.locator(".topic .opener")).toContainText("FIXTURE");
   await expect.poll(() => suggestCount, { timeout: 5_000 }).toBeGreaterThanOrEqual(1);
-  await expect(page.locator(".topic .opener")).toContainText("AI fail-open");
+  await expect
+    .poll(async () => (await readStoredListenState(page))?.aiBank?.length ?? 0, {
+      timeout: 3_000,
+    })
+    .toBeGreaterThanOrEqual(1);
 
   await page.evaluate(() => {
     interface EventCtor {
@@ -876,15 +945,16 @@ test("(i) buffers incoming ambient suggestions while an active drag is held and 
     await page.mouse.move(startX + 48, startY, { steps: 3 });
   }
 
-  // Deliver an ambient suggestion while dragRef.current !== null.
+  // Deliver an ambient suggestion while dragRef.current !== null (waiter registered first).
+  const dragSuggestRes = page.waitForResponse(
+    (res) => res.url().includes("/api/listen/suggest") && res.status() === 200
+  );
   await page.evaluate(() => {
     (
       globalThis as unknown as { __CHATBOOK_FAKE_MIC__?: FakeMicApi }
     ).__CHATBOOK_FAKE_MIC__?.setSpeech(true);
   });
-  await page.waitForResponse(
-    (res) => res.url().includes("/api/listen/suggest") && res.status() === 200
-  );
+  await dragSuggestRes;
   await page.evaluate(() => {
     (
       globalThis as unknown as { __CHATBOOK_FAKE_MIC__?: FakeMicApi }
@@ -892,11 +962,14 @@ test("(i) buffers incoming ambient suggestions while an active drag is held and 
   });
   expect(suggestCount).toBeGreaterThanOrEqual(1);
 
-  // Active sheet must stay unchanged mid-drag while suggestion sits in bufferedAmbient.
+  // Active sheet and aiBank must stay unchanged mid-drag while suggestion sits in bufferedAmbient.
   await page.waitForTimeout(100);
   await expect(page.locator(".topic .opener")).toHaveText(initialOpener);
+  expect(
+    (await readStoredListenState(page))?.aiBank?.some((c) => c.ref === "ai:blur-flush-1") ?? false
+  ).toBe(false);
 
-  // Window blur cancels the active drag AND flushes bufferedAmbient immediately.
+  // Window blur cancels the active drag AND flushes bufferedAmbient silently into aiBank (no auto-flip!).
   await page.evaluate(() => {
     interface EventCtor {
       new (type: string): unknown;
@@ -908,10 +981,18 @@ test("(i) buffers incoming ambient suggestions while an active drag is held and 
     h.window.dispatchEvent(new h.Event("blur"));
   });
 
-  await expect(page.locator(".topic .opener")).toHaveText("AI flushed on window blur");
   if (!isMobile) {
     await page.mouse.up();
   }
+  await expect(page.locator(".topic .opener")).toHaveText(initialOpener);
+  await expect
+    .poll(
+      async () =>
+        (await readStoredListenState(page))?.aiBank?.some((c) => c.ref === "ai:blur-flush-1") ??
+        false,
+      { timeout: 3_000 }
+    )
+    .toBe(true);
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });

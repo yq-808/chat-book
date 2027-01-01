@@ -17,9 +17,14 @@ import {
   applyFeedback,
   applyFeedbackBatch,
   isValidRef,
+  loadMarks,
+  loadUserShown,
   MAX_SYNC_EVENTS,
+  recordUserShownBatch,
+  userKeyOf,
   type FeedbackSyncEvent,
   type MarkActionKind,
+  type SyncEventKind,
 } from "../../core/marks.js";
 import type { ModuleDef } from "../../core/modules.js";
 import type { Depth } from "../../types.js";
@@ -172,7 +177,12 @@ export const marksModule: ModuleDef = {
             sendJson(res, 400, { error: "Invalid topic ref in sync event." });
             return;
           }
-          if (rec.kind !== "like" && rec.kind !== "dislike" && rec.kind !== "clear") {
+          if (
+            rec.kind !== "like" &&
+            rec.kind !== "dislike" &&
+            rec.kind !== "clear" &&
+            rec.kind !== "shown"
+          ) {
             sendJson(res, 400, { error: "Invalid feedback kind in sync event." });
             return;
           }
@@ -185,7 +195,7 @@ export const marksModule: ModuleDef = {
           events.push({
             clientEventId: rec.clientEventId.trim(),
             ref: rec.ref,
-            kind: rec.kind,
+            kind: rec.kind as SyncEventKind,
             at: new Date(Date.parse(rec.at)).toISOString(),
             ...(typeof rec.opener === "string" ? { opener: rec.opener } : {}),
             ...(typeof rec.sourceId === "string" ? { sourceId: rec.sourceId } : {}),
@@ -197,11 +207,21 @@ export const marksModule: ModuleDef = {
           });
         }
 
-        const { applied, likeTransitions, marks } = await applyFeedbackBatch(events);
-
         const user = requestUser(req.headers);
-        for (let i = 0; i < likeTransitions.length; i += FIRESTORE_CONCURRENCY) {
-          const chunk = likeTransitions.slice(i, i + FIRESTORE_CONCURRENCY);
+        const feedbackEvents = events.filter((ev) => ev.kind !== "shown");
+        const shownEvents = events.filter((ev) => ev.kind === "shown");
+
+        const feedbackOutcome =
+          feedbackEvents.length > 0
+            ? await applyFeedbackBatch(feedbackEvents)
+            : { applied: 0, likeTransitions: [], marks: await loadMarks() };
+        const shownOutcome =
+          shownEvents.length > 0
+            ? await recordUserShownBatch(user, shownEvents)
+            : { applied: 0, shown: await loadUserShown(user) };
+
+        for (let i = 0; i < feedbackOutcome.likeTransitions.length; i += FIRESTORE_CONCURRENCY) {
+          const chunk = feedbackOutcome.likeTransitions.slice(i, i + FIRESTORE_CONCURRENCY);
           await Promise.all(
             chunk.map((tr) =>
               recordLike({
@@ -214,7 +234,13 @@ export const marksModule: ModuleDef = {
           );
         }
 
-        sendJson(res, 200, { ok: true, applied, marks });
+        sendJson(res, 200, {
+          ok: true,
+          applied: feedbackOutcome.applied + shownOutcome.applied,
+          marks: feedbackOutcome.marks,
+          shown: shownOutcome.shown,
+          userKey: userKeyOf(user),
+        });
       },
     },
   ],

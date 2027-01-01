@@ -5,6 +5,7 @@
 
 import { EMPTY_PERSONA } from "./persona";
 import type {
+  AmbientCue,
   FeedbackRecord,
   LikedCooldownEntry,
   PendingFeedbackOp,
@@ -16,8 +17,11 @@ import type { Depth, TopicCard } from "../lib/types";
 
 export const STORAGE_KEY = "chatbook:v2:state";
 export const MAX_AI_BANK = 40;
+export const MAX_AMBIENT_CUES = 10;
 export const MAX_FEEDBACK_HISTORY = 200;
 export const MAX_PENDING_SYNC = 300;
+export const MAX_SHOWN_ENTRIES = 600;
+export const MAX_PENDING_SHOWN = 150;
 
 const NON_ENGLISH_SCRIPT_RE =
   /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}|\p{Script=Bopomofo}|\p{Script=Cyrillic}|\p{Script=Arabic}|\p{Script=Hebrew}|\p{Script=Devanagari}|\p{Script=Thai}|[\u3000-\u303F\uFF00-\uFFEF]/u;
@@ -147,15 +151,78 @@ export function createEmptyPersistedState(
     version: 2,
     catalog: [],
     aiBank: [],
+    aiMeta: {},
+    ambientCues: [],
     feedback: {},
     feedbackHistory: [],
     likedCooldowns: {},
     persona: { ...EMPTY_PERSONA, updatedAt: nowIso },
     pendingSync: [],
+    shown: {},
+    shownOpeners: {},
+    pendingShown: [],
     drawCounter: 0,
     lastTone: null,
     updatedAt: nowIso,
   };
+}
+
+function parseTimestampRecord(
+  raw: unknown,
+  maxEntries: number,
+  skipNonEnglishKeys = false
+): { map: Record<string, string>; migrated: boolean } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { map: {}, migrated: false };
+  }
+  const items: Array<{ key: string; at: string; ms: number; order: number }> = [];
+  let migrated = false;
+  let order = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!k || typeof v !== "string" || Number.isNaN(Date.parse(v))) {
+      migrated = true;
+      continue;
+    }
+    if (skipNonEnglishKeys && containsNonEnglishScript(k)) {
+      migrated = true;
+      continue;
+    }
+    items.push({ key: k, at: v, ms: Date.parse(v), order: order++ });
+  }
+  const kept =
+    items.length > maxEntries
+      ? [...items]
+          .sort((a, b) => (a.ms !== b.ms ? a.ms - b.ms : a.order - b.order))
+          .slice(-maxEntries)
+      : items;
+  if (kept.length !== items.length) migrated = true;
+  const map: Record<string, string> = {};
+  for (const item of kept) {
+    map[item.key] = item.at;
+  }
+  return { map, migrated };
+}
+
+function boundTimestampMap(
+  map: Record<string, string>,
+  maxEntries: number
+): Record<string, string> {
+  const entries = Object.entries(map);
+  if (entries.length <= maxEntries) return map;
+  const sorted = entries
+    .map(([key, at], order) => ({
+      key,
+      at,
+      ms: Date.parse(at) || 0,
+      order,
+    }))
+    .sort((a, b) => (a.ms !== b.ms ? a.ms - b.ms : a.order - b.order))
+    .slice(-maxEntries);
+  const out: Record<string, string> = {};
+  for (const item of sorted) {
+    out[item.key] = item.at;
+  }
+  return out;
 }
 
 function isTopicCard(value: unknown): value is TopicCard {
@@ -288,6 +355,19 @@ export function loadPersistedState(
       : {}
   ) as Record<string, unknown>;
 
+  const parseScoreMap = (raw: unknown): Record<string, number> | undefined => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (k && typeof v === "number" && Number.isFinite(v)) {
+        out[k] = v;
+      }
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  };
+  const parsedThemeScores = parseScoreMap(rawPersona.themeScores);
+  const parsedStyleScores = parseScoreMap(rawPersona.styleScores);
+
   const persona: UserStylePersona = {
     totalLikes: typeof rawPersona.totalLikes === "number" ? rawPersona.totalLikes : 0,
     totalDislikes:
@@ -297,6 +377,8 @@ export function loadPersistedState(
       medium: typeof ds.medium === "number" ? ds.medium : 0,
       deep: typeof ds.deep === "number" ? ds.deep : 0,
     },
+    ...(parsedThemeScores ? { themeScores: parsedThemeScores } : {}),
+    ...(parsedStyleScores ? { styleScores: parsedStyleScores } : {}),
     preferredDepths: Array.isArray(rawPersona.preferredDepths)
       ? rawPersona.preferredDepths.filter(isDepth)
       : [],
@@ -338,17 +420,77 @@ export function loadPersistedState(
 
   const catalogResult = migrateCards(rec.catalog);
   const aiBankResult = migrateCards(rec.aiBank);
-  if (catalogResult.migrated || aiBankResult.migrated) {
+  const aiMetaResult = parseTimestampRecord(rec.aiMeta, MAX_AI_BANK * 2);
+  const shownResult = parseTimestampRecord(rec.shown, MAX_SHOWN_ENTRIES);
+  const shownOpenersResult = parseTimestampRecord(
+    rec.shownOpeners,
+    MAX_SHOWN_ENTRIES,
+    true
+  );
+  const ambientCues: AmbientCue[] = Array.isArray(rec.ambientCues)
+    ? rec.ambientCues
+        .filter((item): item is AmbientCue => {
+          if (!item || typeof item !== "object") return false;
+          const cue = item as Record<string, unknown>;
+          if (
+            typeof cue.heard !== "string" ||
+            !cue.heard.trim() ||
+            typeof cue.at !== "string" ||
+            Number.isNaN(Date.parse(cue.at))
+          ) {
+            return false;
+          }
+          if (containsNonEnglishScript(cue.heard)) {
+            migrated = true;
+            return false;
+          }
+          return true;
+        })
+        .slice(-MAX_AMBIENT_CUES)
+    : [];
+  if (
+    catalogResult.migrated ||
+    aiBankResult.migrated ||
+    aiMetaResult.migrated ||
+    shownResult.migrated ||
+    shownOpenersResult.migrated
+  ) {
     migrated = true;
   }
   if (rec.lastTone !== null && rec.lastTone !== undefined) {
     migrated = true;
   }
 
+  const pendingShown = Array.isArray(rec.pendingShown)
+    ? rec.pendingShown
+        .filter((item): item is PendingFeedbackOp => {
+          if (!item || typeof item !== "object") return false;
+          const op = item as Record<string, unknown>;
+          if (typeof op.ref === "string" && op.ref.startsWith("builtin:")) {
+            migrated = true;
+            return false;
+          }
+          return (
+            typeof op.clientEventId === "string" &&
+            typeof op.ref === "string" &&
+            op.kind === "shown" &&
+            typeof op.at === "string"
+          );
+        })
+        .slice(-MAX_PENDING_SHOWN)
+    : [];
+
+  const userKey =
+    typeof rec.userKey === "string" && /^[a-f0-9]{8,64}$/i.test(rec.userKey)
+      ? rec.userKey
+      : undefined;
+
   const state: PersistedStateV2 = {
     version: 2,
     catalog: catalogResult.cards,
     aiBank: aiBankResult.cards.slice(-MAX_AI_BANK),
+    aiMeta: aiMetaResult.map,
+    ambientCues,
     feedback,
     feedbackHistory: Array.isArray(rec.feedbackHistory)
       ? rec.feedbackHistory
@@ -359,6 +501,10 @@ export function loadPersistedState(
     likedCooldowns,
     persona,
     pendingSync,
+    shown: shownResult.map,
+    shownOpeners: shownOpenersResult.map,
+    pendingShown,
+    ...(userKey ? { userKey } : {}),
     drawCounter:
       typeof rec.drawCounter === "number" && rec.drawCounter >= 0 ? rec.drawCounter : 0,
     lastTone: null,
@@ -384,8 +530,13 @@ export function savePersistedState(
     ...state,
     version: 2,
     aiBank: state.aiBank.slice(-MAX_AI_BANK),
+    aiMeta: boundTimestampMap(state.aiMeta, MAX_AI_BANK * 2),
+    ambientCues: state.ambientCues.slice(-MAX_AMBIENT_CUES),
     feedbackHistory: state.feedbackHistory.slice(-MAX_FEEDBACK_HISTORY),
     pendingSync: state.pendingSync.slice(-MAX_PENDING_SYNC),
+    shown: boundTimestampMap(state.shown, MAX_SHOWN_ENTRIES),
+    shownOpeners: boundTimestampMap(state.shownOpeners, MAX_SHOWN_ENTRIES),
+    pendingShown: state.pendingShown.slice(-MAX_PENDING_SHOWN),
   };
 
   try {
@@ -398,21 +549,31 @@ export function savePersistedState(
   const pruned: PersistedStateV2 = {
     ...bounded,
     aiBank: bounded.aiBank.slice(-8),
+    aiMeta: boundTimestampMap(bounded.aiMeta, 16),
+    ambientCues: bounded.ambientCues.slice(-4),
     feedbackHistory: bounded.feedbackHistory.slice(-40),
+    shown: boundTimestampMap(bounded.shown, 200),
+    shownOpeners: boundTimestampMap(bounded.shownOpeners, 200),
+    pendingShown: bounded.pendingShown.slice(-40),
   };
   try {
     storage.setItem(STORAGE_KEY, JSON.stringify(pruned));
     return;
   } catch {
     // Tier 3: shed cached catalog/aiBank/feedbackHistory so critical feedback,
-    // pendingSync queue, cooldowns, and persona still persist on tight quotas.
+    // pendingSync queue, cooldowns, shown history, and persona still persist.
   }
 
   const minimal: PersistedStateV2 = {
     ...bounded,
     catalog: [],
     aiBank: [],
+    aiMeta: {},
+    ambientCues: [],
     feedbackHistory: [],
+    shown: boundTimestampMap(bounded.shown, 120),
+    shownOpeners: {},
+    pendingShown: bounded.pendingShown.slice(-20),
   };
   try {
     storage.setItem(STORAGE_KEY, JSON.stringify(minimal));

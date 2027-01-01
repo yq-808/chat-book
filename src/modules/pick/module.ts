@@ -5,8 +5,14 @@
  * hydration, and the `pick` CLI command.
  */
 
+import { requestUser } from "../../core/auth.js";
 import { sendJson } from "../../core/http.js";
-import { decorate, loadMarks } from "../../core/marks.js";
+import {
+  decorate,
+  loadMarks,
+  loadUserShown,
+  userKeyOf,
+} from "../../core/marks.js";
 import type { ModuleDef } from "../../core/modules.js";
 import type { Depth } from "../../types.js";
 import { asTone, draw } from "./pick.js";
@@ -28,10 +34,14 @@ export const pickModule: ModuleDef = {
     {
       method: "GET",
       paths: ["/api/pick"],
-      async handle({ res, url, modules }) {
+      async handle({ req, res, url, modules }) {
         const params = url.searchParams;
         const seed = Number(params.get("seed"));
-        const marks = await loadMarks();
+        const user = requestUser(req.headers);
+        const [marks, shown] = await Promise.all([
+          loadMarks(),
+          loadUserShown(user),
+        ]);
 
         const view = await draw(
           modules,
@@ -45,6 +55,7 @@ export const pickModule: ModuleDef = {
             tone: asTone(params.get("tone")),
             seed: Number.isFinite(seed) && params.has("seed") ? seed : undefined,
             marks,
+            shown,
           }
         );
 
@@ -54,10 +65,12 @@ export const pickModule: ModuleDef = {
     {
       method: "GET",
       paths: ["/api/catalog"],
-      async handle({ res, modules }) {
-        const [pools, marks] = await Promise.all([
+      async handle({ req, res, modules }) {
+        const user = requestUser(req.headers);
+        const [pools, marks, shown] = await Promise.all([
           Promise.all(modules.filter((m) => m.topics).map((m) => m.topics!({}))),
           loadMarks(),
+          loadUserShown(user),
         ]);
         const cards = decorate(
           pools.flatMap((pool) => pool.cards),
@@ -66,6 +79,8 @@ export const pickModule: ModuleDef = {
         const body: CatalogResponse = {
           cards,
           marks,
+          shown,
+          userKey: userKeyOf(user),
           generatedAt: new Date().toISOString(),
         };
         sendJson(res, 200, body);

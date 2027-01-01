@@ -1,17 +1,16 @@
 /**
  * The front door: pure full-screen movable paper sheet, zero buttons/links/tags/small text,
- * visible follow-ups, and silent background data updates across keyboard deck navigation.
+ * single opener only (no follow-up lines), randomized non-repeating opens, and silent background
+ * data updates across keyboard deck navigation.
  */
 
 import { expect, test, type Page } from "@playwright/test";
+import { isolateTestState } from "./helpers.js";
 
 interface StoredState {
   feedback?: Record<string, { ref: string; kind: "like" | "dislike"; opener?: string }>;
   likedCooldowns?: Record<string, { ref: string; opener?: string }>;
-}
-interface SyncedEvent {
-  ref?: string;
-  kind?: string;
+  shown?: Record<string, string>;
 }
 
 async function opener(page: Page): Promise<string> {
@@ -31,47 +30,6 @@ async function readStoredState(page: Page): Promise<StoredState | null> {
   });
 }
 
-async function isolateServerMarks(page: Page): Promise<{ syncedEvents: SyncedEvent[] }> {
-  const syncedEvents: SyncedEvent[] = [];
-  await page.route("**/api/catalog", async (route) => {
-    const response = await route.fetch();
-    const json = (await response.json()) as {
-      cards: Array<Record<string, unknown>>;
-      generatedAt: string;
-    };
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        cards: json.cards.map((c) => ({ ...c, liked: false, disliked: false, likedAt: undefined })),
-        marks: { liked: {}, disliked: {}, feedback: [] },
-        generatedAt: json.generatedAt,
-      }),
-    });
-  });
-  await page.route("**/api/feedback/sync", async (route) => {
-    const body = (route.request().postDataJSON() ?? { events: [] }) as { events?: SyncedEvent[] };
-    if (Array.isArray(body.events)) syncedEvents.push(...body.events);
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        ok: true,
-        applied: Array.isArray(body.events) ? body.events.length : 0,
-        marks: { liked: {}, disliked: {}, feedback: [] },
-      }),
-    });
-  });
-  await page.route("**/api/marks", async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ ok: true, marks: { liked: {}, disliked: {}, feedback: [] } }),
-    });
-  });
-  return { syncedEvents };
-}
-
 async function nextLanded(page: Page): Promise<void> {
   const before = await page.locator(".topic .opener").innerText();
   await page.keyboard.press("ArrowDown");
@@ -81,6 +39,7 @@ async function nextLanded(page: Page): Promise<void> {
 test("opening the app deals an English full-screen paper sheet immediately with zero buttons, links, or small text", async ({
   page,
 }) => {
+  await isolateTestState(page);
   await page.goto("/");
   await expect(page.locator(".topic .opener")).toBeVisible();
   await opener(page);
@@ -103,25 +62,68 @@ test("opening the app deals an English full-screen paper sheet immediately with 
     ".topic .source",
     ".topic .status-pill",
     ".topic .ai-tag",
+    ".topic .next",
+    ".underlay-next",
   ]) {
     await expect(page.locator(sel)).toHaveCount(0);
   }
 });
 
-test("the follow-ups are on screen with the opener, not behind a tap", async ({ page }) => {
+test("renders only the single opener with zero follow-up small lines across cards", async ({
+  page,
+}) => {
+  await isolateTestState(page);
   await page.goto("/");
-  await expect(async () => {
-    if ((await page.locator(".topic .next li").count()) > 0) return;
-    await page.keyboard.press("ArrowDown");
-    throw new Error("this card has no follow-ups; deal another");
-  }).toPass({ timeout: 20_000 });
-  await expect(page.locator(".topic .next li").first()).toBeVisible();
+  await expect(page.locator(".topic .opener")).toBeVisible();
+  for (let i = 0; i < 4; i += 1) {
+    await expect(page.locator(".topic .next")).toHaveCount(0);
+    await expect(page.locator(".underlay-next")).toHaveCount(0);
+    await nextLanded(page);
+  }
+});
+
+test("records shown topics per user, honors server-hydrated shown history, and deals non-repeating seed topics across reloads", async ({
+  page,
+}) => {
+  // Pre-seed server `shown` for 2 of the 6 fixture refs to prove fresh-storage server hydration avoids them!
+  const serverAlreadyShown = {
+    "pack:opinions/hill": "2027-01-01T10:00:00.000Z",
+    "pack:opinions/overrated": "2027-01-01T10:01:00.000Z",
+  };
+  await isolateTestState(page, { initialShown: serverAlreadyShown });
+  const seenOpeners = new Set<string>();
+
+  for (let open = 0; open < 4; open += 1) {
+    const catalogReady = page.waitForResponse(
+      (res) => res.url().includes("/api/catalog") && res.status() === 200
+    );
+    if (open === 0) {
+      await page.goto("/");
+    } else {
+      await page.reload();
+    }
+    await catalogReady;
+    const text = (await opener(page)).trim();
+    expect(seenOpeners.has(text), `reload #${open + 1} repeated shown opener "${text}"`).toBe(
+      false
+    );
+    seenOpeners.add(text);
+
+    const stored = await readStoredState(page);
+    expect(stored?.shown?.["pack:opinions/hill"]).toBe("2027-01-01T10:00:00.000Z");
+    expect(stored?.shown?.["pack:opinions/overrated"]).toBe("2027-01-01T10:01:00.000Z");
+    // Only the 4 never-shown fixture cards should appear across the first 4 opens!
+    expect(text).not.toContain("pointless hill");
+    expect(text).not.toContain("most overrated thing");
+    expect(Object.keys(stored?.shown ?? {}).length).toBeGreaterThanOrEqual(open + 3);
+  }
+  expect(seenOpeners.size).toBe(4);
 });
 
 test("ArrowDown, ArrowUp, Backspace, and Space navigate deck history neutrally without recording feedback", async ({
   page,
 }) => {
-  const { syncedEvents } = await isolateServerMarks(page);
+  const { syncedEvents } = await isolateTestState(page);
   const catalogReady = page.waitForResponse(
     (res) => res.url().includes("/api/catalog") && res.status() === 200
   );
@@ -148,13 +150,13 @@ test("ArrowDown, ArrowUp, Backspace, and Space navigate deck history neutrally w
 
   const stored = await readStoredState(page);
   expect(Object.keys(stored?.feedback ?? {})).toHaveLength(0);
-  expect(syncedEvents).toHaveLength(0);
+  expect(syncedEvents.filter((e) => e.kind !== "shown")).toHaveLength(0);
 });
 
 test("ArrowRight likes and advances idempotently in background state and sync", async ({
   page,
 }) => {
-  const { syncedEvents } = await isolateServerMarks(page);
+  const { syncedEvents } = await isolateTestState(page);
   const catalogReady = page.waitForResponse(
     (res) => res.url().includes("/api/catalog") && res.status() === 200
   );
@@ -186,10 +188,10 @@ test("ArrowRight likes and advances idempotently in background state and sync", 
   expect(syncedEvents.filter((e) => e.kind === "like")).toHaveLength(1);
 });
 
-test("ArrowLeft passes, persists dislike silently, and suppresses across subsequent draws", async ({
+test("ArrowLeft passes, persists dislike silently, and moves cleanly through unseen cards", async ({
   page,
 }) => {
-  const { syncedEvents } = await isolateServerMarks(page);
+  const { syncedEvents } = await isolateTestState(page);
   const catalogReady = page.waitForResponse(
     (res) => res.url().includes("/api/catalog") && res.status() === 200
   );
@@ -208,15 +210,11 @@ test("ArrowLeft passes, persists dislike silently, and suppresses across subsequ
     )
   ).toBe(true);
 
-  for (let i = 0; i < 8; i += 1) {
+  for (let i = 0; i < 4; i += 1) {
     const current = (await page.locator(".topic .opener").innerText()).trim();
     expect(current).not.toBe(dislikedOpener);
     await page.keyboard.press("ArrowDown");
-    if (i < 3) {
-      await expect(page.locator(".topic .opener")).not.toHaveText(current);
-    } else {
-      await page.waitForTimeout(50);
-    }
+    await expect(page.locator(".topic .opener")).not.toHaveText(current);
   }
   expect((await page.locator(".topic .opener").innerText()).trim()).not.toBe(dislikedOpener);
 });

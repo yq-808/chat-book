@@ -24,6 +24,7 @@
  */
 
 import { expect, test, type Page } from "@playwright/test";
+import { isolateTestState, type SyncedEvent } from "./helpers.js";
 
 interface Measurable {
   scrollWidth: number;
@@ -65,6 +66,7 @@ interface SuggestBody {
 interface StoredState {
   catalog?: Array<{ ref: string; topic: { opener: string } }>;
   aiBank?: Array<{ ref: string; topic: { opener: string } }>;
+  ambientCues?: Array<{ heard: string; at: string }>;
   feedback?: Record<string, { ref: string; kind: "like" | "dislike"; opener?: string }>;
   likedCooldowns?: Record<string, { ref: string; opener?: string }>;
   persona?: {
@@ -134,81 +136,13 @@ async function isolateServerMarks(
   page: Page,
   opts?: { isOffline?: () => boolean }
 ): Promise<{
-  syncedBatches: Array<{ events: Array<{ ref: string; kind: string }> }>;
+  syncedBatches: Array<{ events: SyncedEvent[] }>;
   setSimulatedOffline: (offline: boolean) => void;
 }> {
-  const syncedBatches: Array<{ events: Array<{ ref: string; kind: string }> }> = [];
-  let simulatedOffline = false;
-  const isOffline = () => simulatedOffline || Boolean(opts?.isOffline?.());
-
-  await page.route("**/api/catalog", async (route) => {
-    if (isOffline()) {
-      await route.abort("internetdisconnected");
-      return;
-    }
-    const response = await route.fetch();
-    const json = (await response.json()) as {
-      cards: Array<Record<string, unknown>>;
-      generatedAt: string;
-    };
-    const cleanCards = json.cards.map((card) => ({
-      ...card,
-      liked: false,
-      disliked: false,
-      likedAt: undefined,
-    }));
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        cards: cleanCards,
-        marks: { liked: {}, disliked: {}, feedback: [] },
-        generatedAt: json.generatedAt,
-      }),
-    });
+  const { syncedBatches, setSimulatedOffline } = await isolateTestState(page, {
+    isOffline: opts?.isOffline,
   });
-
-  await page.route("**/api/feedback/sync", async (route) => {
-    if (isOffline()) {
-      await route.abort("internetdisconnected");
-      return;
-    }
-    const body = (route.request().postDataJSON() ?? { events: [] }) as {
-      events: Array<{ ref: string; kind: string }>;
-    };
-    syncedBatches.push(body);
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        ok: true,
-        applied: body.events.length,
-        marks: { liked: {}, disliked: {}, feedback: [] },
-      }),
-    });
-  });
-
-  await page.route("**/api/marks", async (route) => {
-    if (isOffline()) {
-      await route.abort("internetdisconnected");
-      return;
-    }
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        ok: true,
-        marks: { liked: {}, disliked: {}, feedback: [] },
-      }),
-    });
-  });
-
-  return {
-    syncedBatches,
-    setSimulatedOffline(offline: boolean) {
-      simulatedOffline = offline;
-    },
-  };
+  return { syncedBatches, setSimulatedOffline };
 }
 
 async function waitForServiceWorkerControl(page: Page): Promise<boolean> {
@@ -261,7 +195,6 @@ async function installFakeMic(
       backoffMaxMs: 600,
       vadSampleMs: 25,
       minActiveFrames: 2,
-      manualReadGraceMs: 4_000,
     };
 
     let speaking = cfg.initialSpeech ?? false;
@@ -424,6 +357,7 @@ test("1. serves /sw.js & / with no-cache headers, runs offline Data Layer 100% s
   await page.evaluate(() => {
     window.dispatchEvent(new Event("offline"));
   });
+  const batchesBeforeOffline = syncedBatches.length;
 
   for (const sel of [
     "button",
@@ -449,16 +383,16 @@ test("1. serves /sw.js & / with no-cache headers, runs offline Data Layer 100% s
     await page.keyboard.press("ArrowUp");
     await expect(page.locator(".topic .opener")).toHaveText(firstOffline);
 
-    // Offline 👎 (ArrowLeft) suppresses card across subsequent draws and queues pendingSync
+    // Offline 👎 (ArrowLeft) advances away from the disliked card and queues pendingSync
     const dislikedOpener = (await page.locator(".topic .opener").innerText()).trim();
     await page.keyboard.press("ArrowLeft");
     await expect(page.locator(".topic .opener")).not.toHaveText(dislikedOpener);
 
-    for (let i = 0; i < 6; i += 1) {
+    for (let i = 0; i < 4; i += 1) {
       const current = (await page.locator(".topic .opener").innerText()).trim();
       expect(current).not.toBe(dislikedOpener);
       await page.keyboard.press("ArrowDown");
-      await page.waitForTimeout(50);
+      await expect(page.locator(".topic .opener")).not.toHaveText(current);
     }
     expect((await page.locator(".topic .opener").innerText()).trim()).not.toBe(dislikedOpener);
 
@@ -490,14 +424,19 @@ test("1. serves /sw.js & / with no-cache headers, runs offline Data Layer 100% s
     await context.setOffline(false);
   }
 
-  // Reconnect online -> automatically flushes queued offline feedback to `/api/feedback/sync`
+  // Reconnect online -> automatically flushes queued offline feedback + shown events to `/api/feedback/sync`
   await page.evaluate(() => {
     window.dispatchEvent(new Event("online"));
   });
-  await expect.poll(() => syncedBatches.length, { timeout: 5_000 }).toBeGreaterThanOrEqual(1);
-  const allEvents = syncedBatches.flatMap((b) => b.events);
-  expect(allEvents.some((e) => e.kind === "dislike")).toBe(true);
-  expect(allEvents.some((e) => e.kind === "like")).toBe(true);
+  await expect
+    .poll(() => syncedBatches.length, { timeout: 5_000 })
+    .toBeGreaterThan(batchesBeforeOffline);
+  const reconnectedEvents = syncedBatches
+    .slice(batchesBeforeOffline)
+    .flatMap((b) => b.events);
+  expect(reconnectedEvents.some((e) => e.kind === "dislike")).toBe(true);
+  expect(reconnectedEvents.some((e) => e.kind === "like")).toBe(true);
+  expect(syncedBatches.flatMap((b) => b.events).some((e) => e.kind === "shown")).toBe(true);
   errors.assertClean();
 });
 
@@ -552,10 +491,38 @@ test("2. forwards userPersona, dislikedOpeners, and cooldownOpeners silently to 
             liked: false,
             topic: {
               id: "p1",
-              opener: "AI tailored suggestion?",
+              opener: "AI tailored suggestion one?",
               followups: ["Anyone else?"],
               depth: "light",
-              note: "1 / 1",
+              note: "1 / 3",
+            },
+          },
+          {
+            ref: "ai:p2",
+            sourceId: "ai-listen",
+            sourceTitle: "Weekend plans",
+            sourceEmoji: "✨",
+            liked: false,
+            topic: {
+              id: "p2",
+              opener: "AI tailored suggestion two?",
+              followups: ["Anyone else?"],
+              depth: "medium",
+              note: "2 / 3",
+            },
+          },
+          {
+            ref: "ai:p3",
+            sourceId: "ai-listen",
+            sourceTitle: "Weekend plans",
+            sourceEmoji: "✨",
+            liked: false,
+            topic: {
+              id: "p3",
+              opener: "AI tailored suggestion three?",
+              followups: ["Anyone else?"],
+              depth: "light",
+              note: "3 / 3",
             },
           },
         ],
@@ -596,14 +563,20 @@ test("2. forwards userPersona, dislikedOpeners, and cooldownOpeners silently to 
   expect(latest.dislikedOpeners).toContain(dislikedOpener);
   expect(latest.cooldownOpeners).toContain(likedOpener);
   expect(Boolean(latest.userPersona?.summary)).toBe(true);
-  await expect(page.locator(".topic .opener")).toHaveText("AI tailored suggestion?");
   await expect(page.locator(".topic .from")).toHaveCount(0);
   await expect(page.locator(".topic .ai-tag")).toHaveCount(0);
+  await expect(page.locator(".topic .next")).toHaveCount(0);
 
+  await expect
+    .poll(
+      async () => ((await readStoredState(page))?.aiBank ?? []).some((c) => c.ref === "ai:p1"),
+      { timeout: 3_000 }
+    )
+    .toBe(true);
   const storedWithAi = await readStoredState(page);
-  expect((storedWithAi?.aiBank ?? []).some((c) => c.ref === "ai:p1")).toBe(true);
+  expect((storedWithAi?.ambientCues ?? []).some((c) => c.heard === "Weekend plans")).toBe(true);
 
-  // Stop speech & go offline -> advancing offline draws cleanly from catalog + aiBank with zero banners
+  // Stop speech & go offline -> advancing offline draws cleanly from unified catalog + aiBank with zero banners
   await page.evaluate(() => {
     (
       globalThis as unknown as { __CHATBOOK_FAKE_MIC__?: FakeMicApi }
@@ -616,21 +589,24 @@ test("2. forwards userPersona, dislikedOpeners, and cooldownOpeners silently to 
     window.dispatchEvent(new Event("offline"));
   });
   try {
-    await page.keyboard.press("ArrowDown");
-    await expect(page.locator(".topic .opener")).not.toHaveText("AI tailored suggestion?");
     await expect(page.locator(".pick-count")).toHaveCount(0);
     await expect(page.locator(".err")).toHaveCount(0);
 
-    // Cycle offline draws to verify zero back-to-back self-repeat AND genuine aiBank mixing offline (A-P1-5 / C-P1-2).
+    // Cycle offline draws (>= 6 guaranteed draws, up to 48) to verify zero back-to-back
+    // self-repeat AND subtle organic mixing of both FIXTURE seeds and aiBank cards offline.
     let prevOpener = (await page.locator(".topic .opener").innerText()).trim();
     const offlineSeen = new Set<string>([prevOpener]);
-    for (let i = 0; i < 24 && !offlineSeen.has("AI tailored suggestion?"); i += 1) {
+    let sawAiOffline = prevOpener.startsWith("AI tailored suggestion");
+    for (let i = 0; i < 48 && (i < 6 || !sawAiOffline); i += 1) {
       await page.keyboard.press("ArrowDown");
       await expect(page.locator(".topic .opener")).not.toHaveText(prevOpener);
       prevOpener = (await page.locator(".topic .opener").innerText()).trim();
       offlineSeen.add(prevOpener);
+      if (prevOpener.startsWith("AI tailored suggestion")) {
+        sawAiOffline = true;
+      }
     }
-    expect(offlineSeen.has("AI tailored suggestion?")).toBe(true);
+    expect(sawAiOffline).toBe(true);
     expect([...offlineSeen].some((t) => t.includes("FIXTURE"))).toBe(true);
     await expect(page.locator(".pick-count")).toHaveCount(0);
     await expect(page.locator(".err")).toHaveCount(0);
@@ -688,7 +664,11 @@ test("3. purges legacy cached non-English CJK ai:* cards from persisted localSto
     ls.setItem("chatbook:v2:state", JSON.stringify(current));
   });
 
+  const reloadCatalog = page.waitForResponse(
+    (res) => res.url().includes("/api/catalog") && res.status() === 200
+  );
   await page.reload();
+  await reloadCatalog;
   await expect(page.locator(".topic .opener")).toContainText("FIXTURE");
   await expect
     .poll(async () => (await readStoredState(page))?.aiBank?.length ?? -1)
@@ -785,6 +765,7 @@ test.describe("4. real Service Worker app-shell offline & fast-timeout page.relo
 
     setSimulatedOffline(true);
     await context.setOffline(true);
+    const batchesBeforeOffline = syncedBatches.length;
     try {
       // Real browser reload while 100% offline -> served by `/sw.js` + `localStorage`!
       await page.reload();
@@ -806,7 +787,7 @@ test.describe("4. real Service Worker app-shell offline & fast-timeout page.relo
         .poll(async () => Boolean((await readStoredState(page))?.persona?.summary))
         .toBe(true);
       await expect(page.locator(".persona-bar")).toHaveCount(0);
-      expect(syncedBatches).toHaveLength(0);
+      expect(syncedBatches).toHaveLength(batchesBeforeOffline);
 
       // Second real offline reload -> cached sheet + silent persona + pendingSync persist!
       await page.reload();
@@ -818,7 +799,7 @@ test.describe("4. real Service Worker app-shell offline & fast-timeout page.relo
       const persistedAfterReload = await readStoredState(page);
       expect(Boolean(persistedAfterReload?.persona?.summary)).toBe(true);
       expect((persistedAfterReload?.pendingSync ?? []).length).toBeGreaterThanOrEqual(2);
-      expect(syncedBatches).toHaveLength(0);
+      expect(syncedBatches).toHaveLength(batchesBeforeOffline);
 
       await page.evaluate(() => {
         const g = globalThis as unknown as {
@@ -1235,14 +1216,20 @@ test("6. cold-start behind captive portal / 503 pauses mic churn and auto-recove
   expect(catalogHits).toBeGreaterThanOrEqual(1);
   expect(suggestHits).toBe(0);
 
-  // Restore network without reloading: store auto-reconnect probe wakes ambient controller -> retries getListenStatus() -> delivers AI card!
+  // Restore network without reloading: store auto-reconnect probe wakes ambient controller -> retries getListenStatus() -> folds AI card + cue silently into background pool!
   degraded = false;
   await expect.poll(() => statusHits, { timeout: 5_000 }).toBeGreaterThanOrEqual(2);
   await expect.poll(() => suggestHits, { timeout: 5_000 }).toBeGreaterThanOrEqual(1);
-  await expect(page.locator(".topic .opener")).toHaveText(
-    "What was the best unplanned detour you ever took on a trip?",
-    { timeout: 5_000 }
-  );
+  await expect
+    .poll(
+      async () =>
+        ((await readStoredState(page))?.aiBank ?? []).some((c) => c.ref === "ai:recover-1"),
+      { timeout: 5_000 }
+    )
+    .toBe(true);
+  expect(
+    ((await readStoredState(page))?.ambientCues ?? []).some((c) => c.heard === "Travel detour")
+  ).toBe(true);
   await expect(page.locator(".err")).toHaveCount(0);
   errors.assertClean();
 });
@@ -1257,6 +1244,7 @@ test("7. 401 enters auth_paused with zero catalog retry polling and preserves pe
       __CHATBOOK_STORE_CONFIG__?: Record<string, number>;
     };
     g.__CHATBOOK_STORE_CONFIG__ = {
+      coldStartGraceMs: 5_000,
       reconnectBaseMs: 120,
       reconnectMaxMs: 300,
       reconnectJitter: 0,

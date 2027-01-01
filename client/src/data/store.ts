@@ -20,7 +20,7 @@ import {
   type ApiRequestOptions,
   type PickQuery,
 } from "../lib/api";
-import { blendAmbientSuggestions, MAX_DECK_HISTORY } from "../lib/ambient";
+import { MAX_DECK_HISTORY } from "../lib/ambient";
 import type {
   CatalogResponse,
   Depth,
@@ -36,7 +36,6 @@ import { BUNDLED_FALLBACK_CATALOG, isBundledFallbackRef } from "./fallbackCatalo
 import { EMPTY_PERSONA, inferUserPersona } from "./persona";
 import {
   filterAmbientCards,
-  isDislikedOrSimilar,
   isLikedInCooldown,
   LIKE_COOLDOWN_MS,
   normalizeOpenerSignature,
@@ -49,7 +48,9 @@ import {
   isEnglishTopicCard,
   loadPersistedState,
   MAX_AI_BANK,
+  MAX_AMBIENT_CUES,
   MAX_FEEDBACK_HISTORY,
+  MAX_PENDING_SHOWN,
   sanitizeEnglishCard,
   savePersistedState,
 } from "./storage";
@@ -75,6 +76,7 @@ const SYNC_BATCH_SIZE = 100;
 const KEEPALIVE_MAX_ITEMS = 20;
 const KEEPALIVE_MAX_BYTES = 16 * 1024;
 const KEEPALIVE_DEDUPE_MS = 250;
+const CLOCK_SKEW_TOLERANCE_MS = 60_000;
 const LEGACY_EPOCH_ISO = "1970-01-01T00:00:00.000Z";
 
 export const DEFAULT_COLD_START_GRACE_MS = 250;
@@ -82,6 +84,7 @@ export const DEFAULT_RECONNECT_BASE_MS = 3_000;
 export const DEFAULT_RECONNECT_MAX_MS = 60_000;
 export const DEFAULT_RECONNECT_JITTER = 1;
 export const DEFAULT_PROBE_DEBOUNCE_MS = 250;
+export const DEFAULT_SHOWN_SYNC_DEBOUNCE_MS = 600;
 
 const TONE_DEPTHS: Record<Tone, Depth[]> = {
   fun: ["light"],
@@ -102,6 +105,7 @@ export interface CreateChatBookStoreDeps {
   reconnectMaxMs?: number;
   reconnectJitter?: number;
   probeDebounceMs?: number;
+  shownSyncDebounceMs?: number;
   initialOnline?: boolean;
   now?: () => number;
   random?: () => number;
@@ -144,19 +148,13 @@ function decorateCardWithFeedback(
 
 function computePoolCount(
   catalog: readonly TopicCard[],
-  tone: Tone | null,
-  feedback: Record<string, FeedbackRecord>
+  tone: Tone | null
 ): number {
   const allowed = tone ? new Set<Depth>(TONE_DEPTHS[tone]) : null;
   const tonePool = allowed
     ? catalog.filter((card) => allowed.has(card.topic.depth))
     : catalog;
-  if (tonePool.length === 0) return 0;
-  const lookup = [...catalog];
-  const nonDisliked = tonePool.filter(
-    (card) => !isDislikedOrSimilar(card, feedback, lookup)
-  );
-  return nonDisliked.length > 0 ? nonDisliked.length : tonePool.length;
+  return tonePool.length;
 }
 
 function toSyncEvent(op: PendingFeedbackOp): FeedbackSyncEvent {
@@ -229,7 +227,7 @@ function mergeServerMarks(
   for (const op of pendingSync) {
     if (op.kind === "clear") {
       delete merged[op.ref];
-    } else {
+    } else if (op.kind === "like" || op.kind === "dislike") {
       merged[op.ref] = {
         ref: op.ref,
         kind: op.kind,
@@ -293,6 +291,8 @@ export function createChatBookStore(
   const reconnectMaxMs = deps.reconnectMaxMs ?? DEFAULT_RECONNECT_MAX_MS;
   const reconnectJitter = deps.reconnectJitter ?? DEFAULT_RECONNECT_JITTER;
   const probeDebounceMs = deps.probeDebounceMs ?? DEFAULT_PROBE_DEBOUNCE_MS;
+  const shownSyncDebounceMs =
+    deps.shownSyncDebounceMs ?? DEFAULT_SHOWN_SYNC_DEBOUNCE_MS;
   const now = deps.now ?? (() => Date.now());
   const random = deps.random ?? (() => Math.random());
   const idFactory =
@@ -331,6 +331,7 @@ export function createChatBookStore(
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let reconnectAttempt = 0;
   let probeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let shownSyncTimer: ReturnType<typeof setTimeout> | null = null;
   let coldStartGraceTimer: ReturnType<typeof setTimeout> | null = null;
   let inFlightProbe: Promise<void> | null = null;
   let activeProbeId = 0;
@@ -341,6 +342,10 @@ export function createChatBookStore(
   let dealSeq = 0;
   let mutationSeq = 0;
   let initCalled = false;
+  let interactionLocked = false;
+  let pendingStagedInvalidation = false;
+  let priorSessionShownPending =
+    persisted.pendingShown.length > 0 && Boolean(persisted.userKey);
   const localTouches = new Map<
     string,
     { seq: number; record: FeedbackRecord | null }
@@ -382,14 +387,12 @@ export function createChatBookStore(
 
     const currentCard = deck.cards[deck.at]?.card ?? null;
     const currentRef = currentCard?.ref ?? null;
-    const lookup = [...activePool, ...persisted.aiBank];
 
     if (
       stagedLead &&
       stagedLead.forRef === currentRef &&
       stagedLead.tone === tone &&
-      stagedLead.result.card &&
-      !isDislikedOrSimilar(stagedLead.result.card, persisted.feedback, lookup)
+      stagedLead.result.card
     ) {
       return decorateCardWithFeedback(
         stagedLead.result.card,
@@ -407,11 +410,15 @@ export function createChatBookStore(
       currentRef,
       feedback: persisted.feedback,
       cooldowns: persisted.likedCooldowns,
+      shown: persisted.shown,
+      shownOpeners: persisted.shownOpeners,
       persona: persisted.persona,
       drawCounter: persisted.drawCounter + 1,
       nowMs: now(),
       lastSourceId: currentCard?.sourceId,
       aiBank: persisted.aiBank,
+      aiMeta: persisted.aiMeta,
+      ambientCues: persisted.ambientCues,
       catalog: activePool,
       random,
     });
@@ -479,6 +486,77 @@ export function createChatBookStore(
     }
   }
 
+  function clearShownSyncTimer(): void {
+    if (shownSyncTimer !== null) {
+      clearTimer(shownSyncTimer);
+      shownSyncTimer = null;
+    }
+  }
+
+  function scheduleShownSync(): void {
+    if (
+      destroyed ||
+      explicitOffline ||
+      !online ||
+      connectivity !== "online" ||
+      priorSessionShownPending ||
+      persisted.pendingShown.length === 0
+    ) {
+      return;
+    }
+    if (shownSyncTimer !== null) return;
+    if (shownSyncDebounceMs <= 0) {
+      void flushPendingSync().catch(() => undefined);
+      return;
+    }
+    shownSyncTimer = setTimer(() => {
+      shownSyncTimer = null;
+      if (
+        !destroyed &&
+        !explicitOffline &&
+        online &&
+        connectivity === "online" &&
+        persisted.pendingShown.length > 0
+      ) {
+        void flushPendingSync().catch(() => undefined);
+      }
+    }, shownSyncDebounceMs);
+  }
+
+  function markCardDisplayed(card: TopicCard | null, scheduleSync = true): void {
+    if (!card) return;
+    const nowMs = now();
+    const atIso = new Date(nowMs).toISOString();
+    persisted.shown[card.ref] = atIso;
+    const sig = normalizeOpenerSignature(card.topic.opener);
+    if (sig && !containsNonEnglishScript(sig)) {
+      persisted.shownOpeners[sig] = atIso;
+    }
+    if (!isBundledFallbackRef(card.ref)) {
+      const existingIdx = persisted.pendingShown.findIndex(
+        (op) => op.ref === card.ref
+      );
+      const nextOp: PendingFeedbackOp = {
+        clientEventId: idFactory(),
+        ref: card.ref,
+        kind: "shown",
+        at: atIso,
+        enqueuedAt: nowMs,
+      };
+      if (existingIdx >= 0) {
+        persisted.pendingShown[existingIdx] = nextOp;
+      } else {
+        persisted.pendingShown.push(nextOp);
+        if (persisted.pendingShown.length > MAX_PENDING_SHOWN) {
+          persisted.pendingShown = persisted.pendingShown.slice(-MAX_PENDING_SHOWN);
+        }
+      }
+      if (scheduleSync) {
+        scheduleShownSync();
+      }
+    }
+  }
+
   function computeReconnectDelay(
     attempt: number,
     retryAfterMs?: number
@@ -541,6 +619,7 @@ export function createChatBookStore(
     authPauseSeq += 1;
     clearReconnectTimer();
     clearProbeDebounce();
+    clearShownSyncTimer();
     const changed =
       online || connectivity !== "auth_paused" || waiting || error !== null;
     online = false;
@@ -553,6 +632,7 @@ export function createChatBookStore(
   function reportNetworkDegraded(retryAfterMs?: number): void {
     if (destroyed) return;
     if (connectivity === "auth_paused") return;
+    clearShownSyncTimer();
     const changed =
       online || connectivity !== "degraded" || waiting || error !== null;
     online = false;
@@ -573,7 +653,8 @@ export function createChatBookStore(
       online &&
       connectivity === "online" &&
       hydrated &&
-      persisted.pendingSync.length === 0
+      persisted.pendingSync.length === 0 &&
+      persisted.pendingShown.length === 0
     ) {
       return;
     }
@@ -596,18 +677,31 @@ export function createChatBookStore(
 
   function markServerOpenerCollisionsSeen(): void {
     if (persisted.catalog.length === 0 || deck.cards.length === 0) return;
-    const builtinSigs = new Set<string>();
+    const builtinSeenMs = new Map<string, number>();
     for (const entry of deck.cards) {
       if (entry.card && isBundledFallbackRef(entry.card.ref)) {
         const sig = normalizeOpenerSignature(entry.card.topic.opener);
-        if (sig) builtinSigs.add(sig);
+        if (!sig) continue;
+        const tsIso = persisted.shown[entry.card.ref] ?? persisted.shownOpeners[sig];
+        const tsMs = tsIso ? Date.parse(tsIso) : now();
+        const prev = builtinSeenMs.get(sig) ?? -Infinity;
+        if (Number.isFinite(tsMs) && tsMs > prev) {
+          builtinSeenMs.set(sig, tsMs);
+        }
       }
     }
-    if (builtinSigs.size === 0) return;
+    if (builtinSeenMs.size === 0) return;
     for (const card of persisted.catalog) {
       const sig = normalizeOpenerSignature(card.topic.opener);
-      if (sig && builtinSigs.has(sig) && !sessionSeen.includes(card.ref)) {
+      const seenMs = sig ? builtinSeenMs.get(sig) : undefined;
+      if (seenMs === undefined) continue;
+      if (!sessionSeen.includes(card.ref)) {
         sessionSeen = [card.ref, ...sessionSeen].slice(0, SESSION_MEMORY_CAP);
+      }
+      const existingIso = persisted.shown[card.ref];
+      const existingMs = existingIso ? Date.parse(existingIso) : -Infinity;
+      if (!Number.isFinite(existingMs) || seenMs > existingMs) {
+        markCardDisplayed(card, false);
       }
     }
   }
@@ -637,20 +731,20 @@ export function createChatBookStore(
 
     persisted.drawCounter += 1;
 
-    const lookup = [...activePool, ...persisted.aiBank];
     let drawn: LocalDrawResult;
     if (
       !restart &&
       stagedLead &&
       stagedLead.tone === activeTone &&
       stagedLead.forRef === currentRef &&
-      stagedLead.result.card &&
-      !isDislikedOrSimilar(stagedLead.result.card, persisted.feedback, lookup)
+      stagedLead.result.card
     ) {
       drawn = stagedLead.result;
       stagedLead = null;
+      pendingStagedInvalidation = false;
     } else {
       stagedLead = null;
+      pendingStagedInvalidation = false;
       const excludeRefs =
         currentRef && !sessionSeen.includes(currentRef)
           ? [currentRef, ...sessionSeen]
@@ -661,11 +755,15 @@ export function createChatBookStore(
         currentRef,
         feedback: persisted.feedback,
         cooldowns: persisted.likedCooldowns,
+        shown: persisted.shown,
+        shownOpeners: persisted.shownOpeners,
         persona: persisted.persona,
         drawCounter: persisted.drawCounter,
         nowMs: now(),
         lastSourceId,
         aiBank: persisted.aiBank,
+        aiMeta: persisted.aiMeta,
+        ambientCues: persisted.ambientCues,
         catalog: activePool,
         random,
       });
@@ -684,6 +782,7 @@ export function createChatBookStore(
           SESSION_MEMORY_CAP
         );
       }
+      markCardDisplayed(decoratedCard, initCalled);
     }
 
     const view: PickView = {
@@ -719,6 +818,7 @@ export function createChatBookStore(
     if (dealt) {
       waiting = false;
       error = null;
+      persist();
       emit();
     }
     return dealt;
@@ -769,11 +869,7 @@ export function createChatBookStore(
       .map((c) => decorateCardWithFeedback(sanitizeEnglishCard(c), persisted.feedback));
     purgeNonEnglishFromDeck();
     const activePool = getEffectivePool();
-    const updatedPool = computePoolCount(
-      activePool,
-      tone,
-      persisted.feedback
-    );
+    const updatedPool = computePoolCount(activePool, tone);
     deck = {
       ...deck,
       cards: deck.cards.map((entry) => {
@@ -806,6 +902,26 @@ export function createChatBookStore(
     fetchStartAuthSeq: number
   ): void {
     clearGraceTimer();
+    let userSwitched = false;
+    if (catalogRes.userKey) {
+      if (persisted.userKey && persisted.userKey !== catalogRes.userKey) {
+        persisted.feedback = {};
+        persisted.feedbackHistory = [];
+        persisted.likedCooldowns = {};
+        persisted.pendingSync = [];
+        persisted.aiBank = [];
+        persisted.aiMeta = {};
+        persisted.ambientCues = [];
+        persisted.shown = {};
+        persisted.shownOpeners = {};
+        persisted.pendingShown = [];
+        localTouches.clear();
+        userSwitched = true;
+      }
+      persisted.userKey = catalogRes.userKey;
+    }
+    priorSessionShownPending = false;
+
     const merged = mergeServerMarks(
       persisted.feedback,
       persisted.feedbackHistory,
@@ -827,13 +943,84 @@ export function createChatBookStore(
     }
 
     // Invalidate pre-staged next card so upcoming draws immediately pull from
-    // the freshly hydrated server catalog without disturbing the active card.
-    stagedLead = null;
+    // the freshly hydrated server catalog — unless an active drag/fly-out/spring
+    // currently reveals the underlay, in which case defer until idle.
+    if (interactionLocked && !userSwitched) {
+      pendingStagedInvalidation = true;
+    } else {
+      stagedLead = null;
+      pendingStagedInvalidation = false;
+    }
+
+    // Hydrate per-user shown history from server.
+    const byRef = new Map(persisted.catalog.map((c) => [c.ref, c]));
+    if (catalogRes.shown && typeof catalogRes.shown === "object") {
+      for (const [ref, serverAt] of Object.entries(catalogRes.shown)) {
+        if (typeof serverAt !== "string" || Number.isNaN(Date.parse(serverAt))) {
+          continue;
+        }
+        const prevMs = persisted.shown[ref]
+          ? Date.parse(persisted.shown[ref])
+          : -Infinity;
+        const nextMs = Date.parse(serverAt);
+        if (!Number.isFinite(prevMs) || nextMs > prevMs) {
+          persisted.shown[ref] = serverAt;
+        }
+        const card = byRef.get(ref);
+        if (card) {
+          const sig = normalizeOpenerSignature(card.topic.opener);
+          if (sig && !containsNonEnglishScript(sig)) {
+            const prevSigMs = persisted.shownOpeners[sig]
+              ? Date.parse(persisted.shownOpeners[sig])
+              : -Infinity;
+            if (!Number.isFinite(prevSigMs) || nextMs > prevSigMs) {
+              persisted.shownOpeners[sig] = serverAt;
+            }
+          }
+        }
+      }
+    }
+    if (userSwitched) {
+      // Purge User A's private `ai:*` cards from `deck.cards` and reset `sessionSeen`
+      // so User A's audio-derived cards never stay on screen or enter User B's `shown`.
+      const prevActiveRef = deck.at >= 0 ? deck.cards[deck.at]?.card?.ref : null;
+      let removedBeforeOrAt = 0;
+      let activeWasAi = false;
+      const nonAiCards: PickView[] = [];
+      for (let i = 0; i < deck.cards.length; i += 1) {
+        const entry = deck.cards[i]!;
+        if (entry.card?.ref.startsWith("ai:")) {
+          if (i <= deck.at) removedBeforeOrAt += 1;
+          if (entry.card.ref === prevActiveRef) activeWasAi = true;
+          continue;
+        }
+        nonAiCards.push(entry);
+      }
+      deck = {
+        cards: nonAiCards,
+        at: Math.max(-1, deck.at - removedBeforeOrAt),
+        furthestAt: Math.min(
+          nonAiCards.length - 1,
+          Math.max(-1, deck.furthestAt - removedBeforeOrAt)
+        ),
+      };
+      sessionSeen = nonAiCards
+        .map((e) => e.card?.ref)
+        .filter((r): r is string => Boolean(r))
+        .slice(-SESSION_MEMORY_CAP);
+      if (activeWasAi || deck.cards.length === 0 || deck.at < 0) {
+        dealLocalIntoDeck(tone, nonAiCards.length === 0);
+      } else {
+        const visible = deck.cards[deck.at]?.card ?? null;
+        if (visible) {
+          markCardDisplayed(visible, false);
+        }
+      }
+    }
 
     // Hydrate recent server `liked` timestamps into `likedCooldowns` so
-    // cross-device / post-reload likes honor LIKE_COOLDOWN_MS.
+    // cross-device / post-reload likes honor LIKE_COOLDOWN_MS (tolerating clock skew).
     const nowMs = now();
-    const byRef = new Map(persisted.catalog.map((c) => [c.ref, c]));
     for (const [ref, likedIso] of Object.entries(catalogRes.marks.liked)) {
       if (persisted.feedback[ref]?.kind !== "like") {
         delete persisted.likedCooldowns[ref];
@@ -841,10 +1028,11 @@ export function createChatBookStore(
       }
       if (likedIso === LEGACY_EPOCH_ISO) continue;
       const likedMs = Date.parse(likedIso);
+      const elapsed = nowMs - likedMs;
       if (
         Number.isFinite(likedMs) &&
-        nowMs - likedMs >= 0 &&
-        nowMs - likedMs < LIKE_COOLDOWN_MS &&
+        elapsed >= -CLOCK_SKEW_TOLERANCE_MS &&
+        elapsed < LIKE_COOLDOWN_MS &&
         !persisted.likedCooldowns[ref]
       ) {
         const rawOpener =
@@ -855,7 +1043,7 @@ export function createChatBookStore(
             : byRef.get(ref)?.topic.opener;
         persisted.likedCooldowns[ref] = {
           ref,
-          likedAt: likedMs,
+          likedAt: Math.min(likedMs, nowMs),
           drawCountAtLike: persisted.drawCounter,
           ...(cleanOpener && !containsNonEnglishScript(cleanOpener)
             ? { opener: cleanOpener }
@@ -908,8 +1096,12 @@ export function createChatBookStore(
     persist();
     emit();
 
-    if (!pausedWhileInFlight && persisted.pendingSync.length > 0) {
-      void flushPendingSync().catch(() => undefined);
+    if (!pausedWhileInFlight) {
+      if (persisted.pendingSync.length > 0) {
+        void flushPendingSync().catch(() => undefined);
+      } else if (persisted.pendingShown.length > 0) {
+        scheduleShownSync();
+      }
     }
   }
 
@@ -927,16 +1119,18 @@ export function createChatBookStore(
   }
 
   function triggerKeepaliveFlushOnHide(): void {
+    const canFlushShown =
+      !priorSessionShownPending && persisted.pendingShown.length > 0;
     if (
       destroyed ||
       explicitOffline ||
       connectivity === "auth_paused" ||
       !isBrowserOnline() ||
-      persisted.pendingSync.length === 0
+      (persisted.pendingSync.length === 0 && !canFlushShown)
     ) {
       return;
     }
-    const headId = persisted.pendingSync[0]?.clientEventId ?? "";
+    const headId = `${persisted.pendingSync[0]?.clientEventId ?? ""}|${canFlushShown ? (persisted.pendingShown[0]?.clientEventId ?? "") : ""}`;
     const ts = now();
     if (
       headId === lastKeepaliveHeadId &&
@@ -944,6 +1138,7 @@ export function createChatBookStore(
     ) {
       return;
     }
+    clearShownSyncTimer();
     lastKeepaliveAt = ts;
     lastKeepaliveHeadId = headId;
     void flushPendingSync({ keepalive: true }).catch(() => undefined);
@@ -1060,9 +1255,16 @@ export function createChatBookStore(
     ensureWindowListeners();
     clearReconnectTimer();
 
+    if (deck.cards.length > 0) {
+      // Persist the constructor-dealt warm-boot / offline-boot initial card's
+      // `shown` record immediately on mount so reloading right away avoids repeats.
+      persist();
+    }
+
     if (!online && explicitOffline) {
       if (deck.cards.length === 0) {
         dealLocalIntoDeck(tone, true);
+        persist();
       }
       waiting = false;
       error = null;
@@ -1174,10 +1376,12 @@ export function createChatBookStore(
           const view = sanitizePickView(rawView);
           if (view.card) {
             sessionSeen = [view.card.ref];
+            markCardDisplayed(view.card, true);
           }
           deck = { cards: [view], at: 0, furthestAt: 0 };
           waiting = false;
           error = null;
+          persist();
           emit();
         } catch (pickErr) {
           if (destroyed) return;
@@ -1238,6 +1442,7 @@ export function createChatBookStore(
         sessionSeen = next.wrapped
           ? [next.card.ref]
           : [next.card.ref, ...sessionSeen].slice(0, SESSION_MEMORY_CAP);
+        markCardDisplayed(next.card, true);
       }
       const nextAt = deck.cards.length;
       deck = {
@@ -1246,6 +1451,7 @@ export function createChatBookStore(
         furthestAt: Math.max(deck.furthestAt, nextAt),
       };
       error = null;
+      persist();
     } catch (err) {
       if (destroyed || seq !== dealSeq) return;
       if (isAuthError(err)) {
@@ -1266,11 +1472,17 @@ export function createChatBookStore(
   async function goForward(): Promise<void> {
     if (deck.at < deck.cards.length - 1) {
       const nextAt = deck.at + 1;
+      const wasFurthest = nextAt > deck.furthestAt;
       deck = {
         ...deck,
         at: nextAt,
         furthestAt: Math.max(deck.furthestAt, nextAt),
       };
+      const revealed = deck.cards[nextAt]?.card ?? null;
+      if (revealed && wasFurthest) {
+        markCardDisplayed(revealed, true);
+        persist();
+      }
       emit();
       return;
     }
@@ -1317,7 +1529,10 @@ export function createChatBookStore(
       const rawNext = await fetchPick({ tone: nextTone ?? undefined });
       if (destroyed || seq !== dealSeq) return;
       const next = sanitizePickView(rawNext);
-      if (next.card) sessionSeen = [next.card.ref];
+      if (next.card) {
+        sessionSeen = [next.card.ref];
+        markCardDisplayed(next.card, true);
+      }
       deck = { cards: [next], at: 0, furthestAt: 0 };
     } catch (err) {
       if (destroyed || seq !== dealSeq) return;
@@ -1491,10 +1706,34 @@ export function createChatBookStore(
       return { addedCount: 0, advanced: false };
     }
 
+    const nowMs = now();
+    const atIso = new Date(nowMs).toISOString();
+
+    // Record clean English room clue for gentle, time-decaying lateral-divergence damping.
+    const cleanHeard =
+      typeof result.heard === "string" ? result.heard.trim() : "";
+    let cueUpdated = false;
+    if (
+      cleanHeard &&
+      cleanHeard !== "Quiet room" &&
+      cleanHeard !== "From your chat" &&
+      !containsNonEnglishScript(cleanHeard)
+    ) {
+      const heardLower = cleanHeard.toLowerCase();
+      persisted.ambientCues = [
+        ...persisted.ambientCues.filter(
+          (c) => c.heard.toLowerCase() !== heardLower
+        ),
+        { heard: cleanHeard, at: atIso },
+      ].slice(-MAX_AMBIENT_CUES);
+      cueUpdated = true;
+    }
+
     const englishCards = result.cards
       .filter(isEnglishTopicCard)
       .map(sanitizeEnglishCard);
     if (englishCards.length === 0) {
+      if (cueUpdated) persist();
       return { addedCount: 0, advanced: false };
     }
 
@@ -1504,70 +1743,119 @@ export function createChatBookStore(
       persisted.feedback,
       persisted.likedCooldowns,
       persisted.drawCounter,
-      now(),
+      nowMs,
       [...activePool, ...fallbackCatalog]
     );
     if (filtered.length === 0) {
+      if (cueUpdated) persist();
       return { addedCount: 0, advanced: false };
     }
 
+    // Fold incoming AI cards into the unified background pool (`aiBank`) with
+    // arrival timestamps (`aiMeta`) instead of splicing a fixed block of N cards
+    // onto the front of `deck.cards`. Voice input exerts continuous, subtle
+    // probabilistic influence over time rather than hijacking the next N swipes.
     const existingSigs = new Set(
       persisted.aiBank.map((c) => normalizeOpenerSignature(c.topic.opener))
     );
+    const newlyAdded: TopicCard[] = [];
     for (const card of filtered) {
       const sig = normalizeOpenerSignature(card.topic.opener);
       if (sig && !existingSigs.has(sig)) {
         existingSigs.add(sig);
         persisted.aiBank.push(card);
+        persisted.aiMeta[card.ref] = atIso;
+        newlyAdded.push(card);
       }
     }
     if (persisted.aiBank.length > MAX_AI_BANK) {
       persisted.aiBank = persisted.aiBank.slice(-MAX_AI_BANK);
     }
+    const liveAiRefs = new Set(persisted.aiBank.map((c) => c.ref));
+    for (const ref of Object.keys(persisted.aiMeta)) {
+      if (!liveAiRefs.has(ref)) {
+        delete persisted.aiMeta[ref];
+      }
+    }
 
-    const poolFallback = computePoolCount(
-      activePool,
-      tone,
-      persisted.feedback
-    );
-    const blended = blendAmbientSuggestions(deck, filtered, {
-      tone,
-      poolFallback,
-      isDragging: opts.isDragging,
-      inManualReadGrace: opts.inManualReadGrace,
-      maxHistory: opts.maxHistory ?? MAX_DECK_HISTORY,
-    });
+    // Populate slot 0 ONLY if the deck was literally empty and not mid-drag.
+    if (deck.cards.length === 0 && !opts.isDragging) {
+      const lead = newlyAdded[0] ?? filtered[0];
+      if (lead) {
+        const decorated = decorateCardWithFeedback(lead, persisted.feedback);
+        const poolCount = computePoolCount(activePool, tone);
+        deck = {
+          cards: [
+            {
+              card: decorated,
+              pool: poolCount,
+              wrapped: false,
+              scope: { tone: tone ?? undefined },
+            },
+          ],
+          at: 0,
+          furthestAt: 0,
+        };
+        sessionSeen = [
+          decorated.ref,
+          ...sessionSeen.filter((ref) => ref !== decorated.ref),
+        ].slice(0, SESSION_MEMORY_CAP);
+        markCardDisplayed(decorated, true);
+        stagedLead = null;
+        persist();
+        emit();
+        return { addedCount: Math.max(1, newlyAdded.length), advanced: true };
+      }
+    }
 
-    stagedLead = null;
-    if (blended.addedCount === 0) {
-      persist();
+    if (newlyAdded.length === 0 && !cueUpdated) {
       return { addedCount: 0, advanced: false };
     }
 
-    deck = blended.deck;
-    const activeRef =
-      deck.at >= 0 ? (deck.cards[deck.at]?.card?.ref ?? null) : null;
-    if (activeRef) {
-      sessionSeen = [
-        activeRef,
-        ...sessionSeen.filter((ref) => ref !== activeRef),
-      ].slice(0, SESSION_MEMORY_CAP);
+    // Never replace the visible sheet and never disturb the visible underlay while
+    // locked (drag/fly-out/spring-back); when idle, invalidate `stagedLead` cleanly.
+    if (opts.isDragging || interactionLocked) {
+      pendingStagedInvalidation = true;
+    } else {
+      stagedLead = null;
+      pendingStagedInvalidation = false;
     }
     persist();
     emit();
-    return { addedCount: blended.addedCount, advanced: blended.advanced };
+    return { addedCount: newlyAdded.length, advanced: false };
   }
 
   function getAiContext(): AiPromptContext {
-    const recentOpeners = deck.cards
+    const deckOpeners = deck.cards
       .map((entry) => entry.card?.topic.opener)
       .filter(
         (op): op is string =>
           typeof op === "string" &&
           op.length > 0 &&
           !containsNonEnglishScript(op)
-      )
-      .slice(-10);
+      );
+    const catalogByRef = new Map(
+      [...persisted.catalog, ...persisted.aiBank].map((c) => [c.ref, c])
+    );
+    const shownRecentOpeners = Object.entries(persisted.shown)
+      .map(([ref, at]) => ({ ref, ms: Date.parse(at) || 0 }))
+      .sort((a, b) => b.ms - a.ms)
+      .map(({ ref }) => catalogByRef.get(ref)?.topic.opener)
+      .filter(
+        (op): op is string =>
+          typeof op === "string" &&
+          op.length > 0 &&
+          !containsNonEnglishScript(op)
+      );
+    const seenRecent = new Set<string>();
+    const recentOpeners: string[] = [];
+    for (const op of [...deckOpeners.slice().reverse(), ...shownRecentOpeners]) {
+      const sig = normalizeOpenerSignature(op);
+      if (!sig || seenRecent.has(sig)) continue;
+      seenRecent.add(sig);
+      recentOpeners.push(op);
+      if (recentOpeners.length >= 10) break;
+    }
 
     const dislikedOpeners = persisted.feedbackHistory
       .filter(
@@ -1651,32 +1939,65 @@ export function createChatBookStore(
     opts: FlushPendingSyncOptions = {}
   ): Promise<void> {
     const useKeepalive = Boolean(opts.keepalive);
+    const canFlushShown = () =>
+      !priorSessionShownPending && persisted.pendingShown.length > 0;
+    const hasPending = () =>
+      persisted.pendingSync.length > 0 || canFlushShown();
+    const getCombinedQueue = (): PendingFeedbackOp[] =>
+      canFlushShown()
+        ? [...persisted.pendingSync, ...persisted.pendingShown]
+        : [...persisted.pendingSync];
+    const stripBuiltins = (): boolean => {
+      const hadFeedbackBuiltin = persisted.pendingSync.some((op) =>
+        isBundledFallbackRef(op.ref)
+      );
+      const hadShownBuiltin = persisted.pendingShown.some((op) =>
+        isBundledFallbackRef(op.ref)
+      );
+      if (!hadFeedbackBuiltin && !hadShownBuiltin) return false;
+      if (hadFeedbackBuiltin) {
+        persisted.pendingSync = persisted.pendingSync.filter(
+          (op) => !isBundledFallbackRef(op.ref)
+        );
+      }
+      if (hadShownBuiltin) {
+        persisted.pendingShown = persisted.pendingShown.filter(
+          (op) => !isBundledFallbackRef(op.ref)
+        );
+      }
+      persist();
+      emit();
+      return true;
+    };
+    const removeEventIds = (ids: Set<string>): void => {
+      persisted.pendingSync = persisted.pendingSync.filter(
+        (op) => !ids.has(op.clientEventId)
+      );
+      persisted.pendingShown = persisted.pendingShown.filter(
+        (op) => !ids.has(op.clientEventId)
+      );
+    };
+
     if (
       destroyed ||
       explicitOffline ||
       connectivity === "auth_paused" ||
-      persisted.pendingSync.length === 0
+      !hasPending()
     ) {
       return;
     }
+
+    clearShownSyncTimer();
 
     // Standalone pagehide / visibilitychange(hidden) keepalive fast-path:
     // never defer behind a slow in-flight non-keepalive fetch that iOS Safari
     // may terminate on lock, and never run multi-request 4xx loops during hide.
     if (useKeepalive) {
       if (!isBrowserOnline()) return;
-      const hadBuiltin = persisted.pendingSync.some((op) =>
-        isBundledFallbackRef(op.ref)
-      );
-      if (hadBuiltin) {
-        persisted.pendingSync = persisted.pendingSync.filter(
-          (op) => !isBundledFallbackRef(op.ref)
-        );
-        persist();
-        emit();
-        if (persisted.pendingSync.length === 0) return;
-      }
-      const batch = takeSyncBatch(persisted.pendingSync, true);
+      stripBuiltins();
+      if (!hasPending()) return;
+      const combined = getCombinedQueue();
+      const batch = takeSyncBatch(combined, true);
       if (batch.length === 0) return;
       const sentIds = new Set(batch.map((op) => op.clientEventId));
       const payload: FeedbackSyncEvent[] = batch.map(toSyncEvent);
@@ -1684,9 +2005,7 @@ export function createChatBookStore(
       try {
         await pushFeedback(payload, { keepalive: true });
         if (destroyed) return;
-        persisted.pendingSync = persisted.pendingSync.filter(
-          (op) => !sentIds.has(op.clientEventId)
-        );
+        removeEventIds(sentIds);
         if (
           startAuthSeq === authPauseSeq &&
           (!online || connectivity !== "online")
@@ -1706,9 +2025,7 @@ export function createChatBookStore(
         }
         if (isPoisonPillError(err)) {
           if (batch.length === 1) {
-            persisted.pendingSync = persisted.pendingSync.filter(
-              (op) => !sentIds.has(op.clientEventId)
-            );
+            removeEventIds(sentIds);
             persist();
             emit();
             return;
@@ -1736,23 +2053,15 @@ export function createChatBookStore(
           !destroyed &&
           !explicitOffline &&
           connectivity !== "auth_paused" &&
-          persisted.pendingSync.length > 0
+          hasPending()
         ) {
           flushQueued = false;
           // Defensively strip any invalid local-only `builtin:*` ref before sending.
-          const hadBuiltin = persisted.pendingSync.some((op) =>
-            isBundledFallbackRef(op.ref)
-          );
-          if (hadBuiltin) {
-            persisted.pendingSync = persisted.pendingSync.filter(
-              (op) => !isBundledFallbackRef(op.ref)
-            );
-            persist();
-            emit();
-            if (persisted.pendingSync.length === 0) break;
-          }
+          stripBuiltins();
+          if (!hasPending()) break;
 
-          const batch = takeSyncBatch(persisted.pendingSync, useKeepalive);
+          const combined = getCombinedQueue();
+          const batch = takeSyncBatch(combined, false);
           if (batch.length === 0) break;
 
           const sentIds = new Set(batch.map((op) => op.clientEventId));
@@ -1766,9 +2075,7 @@ export function createChatBookStore(
             if (isPoisonPillError(batchErr)) {
               if (batch.length === 1) {
                 // Permanent 4xx poison-pill item: drop individually so subsequent swipes drain cleanly.
-                persisted.pendingSync = persisted.pendingSync.filter(
-                  (op) => !sentIds.has(op.clientEventId)
-                );
+                removeEventIds(sentIds);
                 persist();
                 emit();
                 continue;
@@ -1777,18 +2084,15 @@ export function createChatBookStore(
               // Multi-item batch rejected with 4xx: isolate and drop only poison-pill item(s).
               for (const single of batch) {
                 if (destroyed) return;
+                const singleId = new Set([single.clientEventId]);
                 try {
                   await pushFeedback([toSyncEvent(single)], reqOptions);
-                  persisted.pendingSync = persisted.pendingSync.filter(
-                    (op) => op.clientEventId !== single.clientEventId
-                  );
+                  removeEventIds(singleId);
                   persist();
                   emit();
                 } catch (singleErr) {
                   if (isPoisonPillError(singleErr)) {
-                    persisted.pendingSync = persisted.pendingSync.filter(
-                      (op) => op.clientEventId !== single.clientEventId
-                    );
+                    removeEventIds(singleId);
                     persist();
                     emit();
                   } else {
@@ -1803,9 +2107,7 @@ export function createChatBookStore(
 
           if (destroyed) return;
 
-          persisted.pendingSync = persisted.pendingSync.filter(
-            (op) => !sentIds.has(op.clientEventId)
-          );
+          removeEventIds(sentIds);
           if (
             startAuthSeq === authPauseSeq &&
             (!online || connectivity !== "online")
@@ -1817,9 +2119,6 @@ export function createChatBookStore(
           }
           persist();
           emit();
-
-          // A single keepalive hide-flush sends one bounded <=16 KiB batch.
-          if (useKeepalive) break;
         }
       } catch (err) {
         if (!destroyed && !isCallerAbortError(err)) {
@@ -1837,10 +2136,9 @@ export function createChatBookStore(
         if (
           !destroyed &&
           flushQueued &&
-          !useKeepalive &&
           online &&
           connectivity === "online" &&
-          persisted.pendingSync.length > 0
+          hasPending()
         ) {
           flushQueued = false;
           void flushPendingSync().catch(() => undefined);
@@ -1857,6 +2155,7 @@ export function createChatBookStore(
       explicitOffline = true;
       clearReconnectTimer();
       clearProbeDebounce();
+      clearShownSyncTimer();
       const changed =
         online || connectivity !== "degraded" || waiting || error !== null;
       online = false;
@@ -1904,14 +2203,28 @@ export function createChatBookStore(
       }
     } else if (persisted.pendingSync.length > 0) {
       void flushPendingSync().catch(() => undefined);
+    } else if (persisted.pendingShown.length > 0) {
+      scheduleShownSync();
+    }
+  }
+
+  function setInteractionLocked(locked: boolean): void {
+    interactionLocked = locked;
+    if (!locked && pendingStagedInvalidation && !destroyed) {
+      pendingStagedInvalidation = false;
+      stagedLead = null;
+      emit();
     }
   }
 
   function destroy(): void {
     destroyed = true;
+    interactionLocked = false;
+    pendingStagedInvalidation = false;
     clearGraceTimer();
     clearReconnectTimer();
     clearProbeDebounce();
+    clearShownSyncTimer();
     if (windowAttached && typeof window !== "undefined") {
       window.removeEventListener("online", onWindowOnline);
       window.removeEventListener("offline", onWindowOffline);
@@ -1953,5 +2266,6 @@ export function createChatBookStore(
     reportNetworkDegraded,
     reportAuthPaused: markAuthPaused,
     probeReconnect,
+    setInteractionLocked,
   };
 }

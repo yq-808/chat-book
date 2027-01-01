@@ -127,17 +127,32 @@ ignores it will look fine in review and be wrong in use:
   heading, never an interview question, and never a round. The card asks once,
   to the air, and is then left alone — anyone can pick it up, anyone can let it
   pass. The three tests are written out at the top of `scripts/seed.mts`.
-- **Follow-ups are visible, not behind a tap**, and they WIDEN the question
-  (*anyone else find that?*, *does it go the other way?*) rather than pressing
-  whoever answered or nominating who is next.
+- **Single opener only — zero follow-up small text.** Both `TopicCard.tsx` and
+  the pre-staged `.underlay-sheet` render ONLY the single centered English
+  `<p className="opener">` (`25px/37px` mobile, `30px/44px` desktop) with zero
+  `.next` / `.underlay-next` follow-up bullets or small print anywhere on screen.
+- **Randomized seed draws & per-user anti-repeat `shown` history.** Every open
+  draws randomly from never-shown eligible seed topics first (checking both
+  `shown[ref]` and `shownOpeners[sig]`), and only after every eligible card has
+  been shown rotates randomly within the least-recently-shown bucket (~oldest
+  35%, min 3 cards) while preserving dislike suppression and like cooldowns.
+  Display history is recorded ONLY when a card actually becomes visible (never
+  for `peekCard` underlay or `goBack()`), persisted locally in
+  `chatbook:v2:state` (`shown`, `shownOpeners`, `pendingShown`, opaque
+  `userKey` for shared-browser user isolation), and synced per signed-in user
+  via `kind: "shown"` in `POST /api/feedback/sync` into
+  `marks/shown/<24hex-sha256-of-requestUser>.json` (hydrated by
+  `GET /api/catalog` and honored in `GET /api/pick`).
 
 ## Architecture
 
 Same shape as the sibling `money-diary`, deliberately.
 
 - `src/core/` — storage (`ObjectStore`: local FS, GCS and S3), auth, http, cache,
-  marks (`liked`, `disliked`, bounded `feedback`, idempotent `processedEventIds`),
-  refs, the Firestore like history, and the module contract. Imports no module.
+  marks (`liked`, `disliked`, bounded `feedback`, idempotent `processedEventIds`,
+  plus per-user `shown` history under `marks/shown/<24hex-sha256>.json` via
+  `userKeyOf`, `loadUserShown`, `recordUserShownBatch`), refs, the Firestore
+  like history, and the module contract. Imports no module.
 - `src/modules/<id>/` — `pick` (`/`, `/api/pick`, `/api/catalog`), `notebook`,
   `marks` (`/api/marks`, `/api/feedback/sync`), `listen` (`/api/listen/status`,
   `/api/listen/suggest`). Only `pick` has a page.
@@ -205,30 +220,39 @@ build time. Keep zero new runtime dependencies.
   poison-pill events, and fires a standalone bounded `keepalive: true`
   (`<= 20` events, `<= 16 KiB`) flush on `visibilitychange(hidden)` and
   `pagehide` (bypassing stuck non-keepalive flushes even while `degraded` or
-  `probing`) so swipes survive immediate phone lock. `ingestAmbientSuggestions`
-  records the active card ref in `sessionSeen` and `computePeekCard` /
+  `probing`) so swipes survive immediate phone lock. `computePeekCard` and
   `dealLocalIntoDeck` exclude `currentRef` to prevent back-to-back self-repeat.
-- **Idempotent 👍 / 👎 swipe scheduling.** Swiping right (`ArrowRight` or right
-  drag) flies the sheet right, calls idempotent `store.setFeedback(card, "like")`
-  (so going Back and swiping right again keeps the card liked without resetting
-  cooldowns or enqueuing duplicate sync ops), pauses the card on a resurfacing
-  cooldown (`LIKE_COOLDOWN_DRAWS = 8` draws or `LIKE_COOLDOWN_MS = 20 min`
-  locally; `LIKE_COOLDOWN_MS` on the server draw) before resurfacing with higher
-  weight, and advances via `store.goForward()`. Swiping left (`ArrowLeft` or
-  left drag) flies the sheet left, records `dislike`, suppresses
-  exact/signature/`>= 0.65` Jaccard-similar openers, and advances. Offline
-  actions queue idempotent events and replay via `POST /api/feedback/sync` on
-  reconnect.
-- **Silent User Style Persona & balanced exploration.** Once
-  `totalLikes + totalDislikes >= 2`, `inferUserPersona` computes a cumulative
-  style profile silently in `chatbook:v2:state` (never rendered on screen). Both
-  local offline ranking and online AI prompts follow the **Balanced
-  Conversational-Cue + Divergent Exploration Rule**: live audio/transcript
-  context is treated as a conversational clue rather than a rigid fence
-  (`buildListenPrompt` balances 1–2 context-grounded bridges with 1–2
-  persona/tone-guided serendipitous pivots in English, and `scheduler.ts`
-  enforces `EXPLORATION_FLOOR_WEIGHT = 0.55` so non-avoided fresh packs always
-  retain real discovery probability).
+- **Subtle, non-absolute 👍 / 👎 swipe weighting & continuous style drift.**
+  Swiping right (`ArrowRight` or right drag) flies the sheet right, calls
+  idempotent `store.setFeedback(card, "like")` (so going Back and swiping right
+  again keeps the card liked without resetting cooldowns or enqueuing duplicate
+  sync ops), rests the card smoothly from `LIKED_FRESH_WEIGHT = 0.18` up to a
+  gentle `LIKED_STEADY_WEIGHT = 1.42` (`0.20` -> `1.5` on server, tolerating
+  clock skew up to `60s`) over `LIKE_COOLDOWN_DRAWS = 8` /
+  `LIKE_COOLDOWN_MS = 20 min` via a smoothstep curve (no binary cliff), and
+  advances via `store.goForward()`. Swiping left (`ArrowLeft` or left drag)
+  flies the sheet left, records `dislike`, softly attenuates exact
+  (`DISLIKE_CARD_WEIGHT = 0.22`) and `>= 0.65` similar
+  (`SIMILAR_DISLIKE_WEIGHT = 0.48`) openers without absolute `0%` bans, and
+  advances. Offline actions queue idempotent events and replay via
+  `POST /api/feedback/sync` on reconnect.
+- **Silent User Style Persona & laterally divergent ambient-voice undercurrent.**
+  Once `totalLikes + totalDislikes >= 2`, `inferUserPersona` computes a
+  cumulative style profile silently in `chatbook:v2:state` (never rendered on
+  screen), accumulating case-insensitive `themeScores`/`styleScores` and scoring
+  cards with smooth `Math.tanh` curves bounded in `[0.65, 1.45]`
+  (`EXPLORATION_FLOOR_WEIGHT = 0.72`). Incoming ambient audio cards are **never**
+  spliced as a fixed N-card block onto `deck.cards[deck.at + 1..3]`; instead,
+  `ingestAmbientSuggestions` folds them into `persisted.aiBank` with arrival
+  timestamps (`aiMeta`, exponential half-life `25 min`) and records rolling
+  English `ambientCues` (half-life `30 min`) that gently dampen seed cards
+  overlapping recent literal discussion keywords (`0.78x–1.0x`, encouraging
+  fresh divergence). `selectNextLocalCard` wraps `seedPool` independently of
+  `aiBank` and blends `aiBank` under a soft decaying probability share
+  (`MAX_AMBIENT_POOL_SHARE = 0.20`, damped by `AI_CONSECUTIVE_DAMPING = 0.35`
+  back-to-back), while `buildListenPrompt` (`temperature: 0.9`) forbids echoing
+  the current subject and steers at least 2 of 3 suggestions into fresh life
+  domains plus 1 oblique two-hop lateral leap.
 
 ### The deck, keyboard shortcuts, and continuous ambient listening
 
@@ -250,10 +274,14 @@ build time. Keep zero new runtime dependencies.
   `setOnline(true)` even if the app cold-launched offline in a subway, defers
   incoming cards while a drag or fly-out animation is active
   (`dragRef.current !== null || busy.current`, flushing immediately on release
-  or `window` `blur`), queues arrivals ahead of the active sheet during
-  `manualReadGraceMs`, forwards English-only `userPersona`, `dislikedOpeners`,
-  and `cooldownOpeners` from `store.getAiContext()` to `/api/listen/suggest`,
-  and delivers English suggestions into `store.ingestAmbientSuggestions(...)`.
+  or `window` `blur`), **never** auto-turns or replaces an active displayed
+  sheet and **never** forces a fixed N-card voice block onto `deck.cards`
+  (incoming English cards + decaying `ambientCues` fold silently into the
+  unified background pool, populating slot 0 only if the deck is empty),
+  forwards English-only `userPersona`, `dislikedOpeners`, `cooldownOpeners`,
+  and recently shown `recentOpeners` from `store.getAiContext()` to
+  `/api/listen/suggest`, and delivers English suggestions into
+  `store.ingestAmbientSuggestions(...)`.
 
 ### Storage & Firestore like history
 
@@ -280,8 +308,9 @@ throttles CPU after response) and never rejects; `requestUser` trusts
   while real `/sw.js` (`chat-book-shell-v3`) registration, `1.2s` fast-timeout
   navigation fallback, captive-portal cache protection, and offline
   `page.reload()` run under `serviceWorkers: "allow"` on Chromium in
-  `offline.spec.ts`. Specs testing likes/dislikes or offline sync must intercept
-  `/api/feedback/sync`, `/api/marks`, and `/api/catalog` so parallel specs never
-  pollute `marks/index.json`.
+  `offline.spec.ts`. Because every page load now syncs per-user `shown` events,
+  all Playwright specs must isolate `/api/catalog`, `/api/feedback/sync`, and
+  `/api/marks` (via `src/test/e2e/helpers.ts` `isolateTestState`) so parallel
+  workers never pollute `marks/index.json` or `marks/shown/<userKey>.json`.
 - **`.html` is not servable from `web/dist`.** `/` is served through the module
   page table; `/sw.js` is served by `serveStatic` with `Cache-Control: no-cache`.

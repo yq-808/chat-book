@@ -17,18 +17,29 @@ import {
   isValidRef,
   LEGACY_LIKE_AT,
   loadMarks,
+  loadUserShown,
   MAX_AI_MARKS,
   MAX_FEEDBACK_ENTRIES,
   MAX_FUTURE_SKEW_MS,
+  MAX_SHOWN_AI_REFS,
   MAX_SYNC_EVENTS,
   normalizeMarks,
+  normalizeUserShown,
+  recordUserShownBatch,
+  userKeyOf,
 } from "../../core/marks.js";
 import type { ModuleDef } from "../../core/modules.js";
 import type { TopicCard } from "../../types.js";
 import { listenModule } from "../listen/module.js";
 import { marksModule } from "../marks/module.js";
 import { pickModule } from "./module.js";
-import { draw, LIKE_COOLDOWN_MS, mulberry32, weightOf } from "./pick.js";
+import {
+  draw,
+  LIKE_COOLDOWN_MS,
+  LIKED_FRESH_WEIGHT,
+  mulberry32,
+  weightOf,
+} from "./pick.js";
 import type { CatalogResponse } from "./types.js";
 
 /** A card, with only the fields the draw actually looks at. */
@@ -71,7 +82,8 @@ async function callRouteRaw(
   method: "GET" | "POST",
   pathWithQuery: string,
   rawPayload?: Buffer | string,
-  modules: ModuleDef[] = []
+  modules: ModuleDef[] = [],
+  reqHeaders: Record<string, string> = {}
 ): Promise<{ status: number; headers: Record<string, string>; json: unknown }> {
   const url = new URL(pathWithQuery, "http://localhost");
   const route = mod.routes?.find(
@@ -86,7 +98,7 @@ async function callRouteRaw(
   const req = Object.assign(Readable.from(chunks), {
     method,
     url: pathWithQuery,
-    headers: {},
+    headers: reqHeaders,
   }) as unknown as IncomingMessage;
 
   let status = 200;
@@ -130,10 +142,11 @@ async function callRoute(
   method: "GET" | "POST",
   pathWithQuery: string,
   body?: unknown,
-  modules: ModuleDef[] = []
+  modules: ModuleDef[] = [],
+  reqHeaders: Record<string, string> = {}
 ): Promise<{ status: number; json: unknown }> {
   const raw = body === undefined ? undefined : JSON.stringify(body);
-  const res = await callRouteRaw(mod, method, pathWithQuery, raw, modules);
+  const res = await callRouteRaw(mod, method, pathWithQuery, raw, modules, reqHeaders);
   return { status: res.status, json: res.json };
 }
 
@@ -230,12 +243,12 @@ test("an empty notebook deals null rather than throwing", async () => {
   assert.equal(view.wrapped, false);
 });
 
-test("a liked topic outweighs a plain one", () => {
+test("a liked topic gently outweighs a plain one (non-absolute 1.5x)", () => {
   assert.equal(weightOf(card("pack:one/a")), 1);
-  assert.equal(weightOf(card("pack:one/b", { liked: true })), 3);
+  assert.equal(weightOf(card("pack:one/b", { liked: true })), 1.5);
 });
 
-test("the weighting actually biases the draw, not just the numbers", async () => {
+test("the gentle weighting subtly biases the draw around ~60% (1.5 / 2.5)", async () => {
   const module = fake("a", [card("pack:one/plain"), card("pack:one/like", { liked: true })]);
 
   let like = 0;
@@ -244,7 +257,7 @@ test("the weighting actually biases the draw, not just the numbers", async () =>
     if (view.card?.ref === "pack:one/like") like++;
   }
   const share = like / 3000;
-  assert.ok(share > 0.7 && share < 0.8, `liked share was ${share.toFixed(3)}, expected ~0.75`);
+  assert.ok(share > 0.55 && share < 0.65, `liked share was ${share.toFixed(3)}, expected ~0.60`);
 });
 
 test("the seeded RNG is deterministic and in range", () => {
@@ -257,17 +270,24 @@ test("the seeded RNG is deterministic and in range", () => {
   }
 });
 
-test("strongly excludes disliked cards and near-duplicate English/CJK openers on server draw (B-P1-2)", async () => {
+test("softly attenuates disliked cards and near-duplicate English/CJK openers on server draw without absolute 0% quarantine (B-P1-2)", async () => {
   const mod = fake("a", [
     card("pack:one/no", { disliked: true }),
     card("pack:one/yes", { disliked: false }),
   ]);
 
-  for (let seed = 0; seed < 30; seed++) {
+  let dislikedHits = 0;
+  for (let seed = 0; seed < 1200; seed++) {
     const view = await draw([mod], {}, { seed });
-    assert.equal(view.pool, 1);
-    assert.equal(view.card?.ref, "pack:one/yes");
+    assert.equal(view.pool, 2);
+    if (view.card?.ref === "pack:one/no") dislikedHits += 1;
   }
+  const dislikedShare = dislikedHits / 1200;
+  // Exact dislike weight is 0.22 vs 1.0 -> ~18% (soft attenuation, non-zero!)
+  assert.ok(
+    dislikedShare > 0.1 && dislikedShare < 0.26,
+    `disliked share was ${dislikedShare.toFixed(3)}, expected ~0.18`
+  );
 
   const allDisliked = fake("a", [
     card("pack:one/a", { disliked: true }),
@@ -277,7 +297,7 @@ test("strongly excludes disliked cards and near-duplicate English/CJK openers on
   assert.equal(fallback.pool, 2);
   assert.ok(fallback.card);
 
-  // Server draw() suppresses pack cards matching a disliked AI opener by CJK similarity!
+  // Near-duplicate CJK opener gets gentle SIMILAR_DISLIKE_WEIGHT (0.48 vs 1.0 -> ~32%, non-zero).
   const zhMod = fake("zh", [
     card("pack:zh/trip", {
       topic: {
@@ -305,44 +325,57 @@ test("strongly excludes disliked cards and near-duplicate English/CJK openers on
       },
     ],
   });
-  for (let seed = 0; seed < 20; seed++) {
+  let similarHits = 0;
+  for (let seed = 0; seed < 1200; seed++) {
     const view = await draw([zhMod], {}, { seed, marks });
-    assert.equal(view.pool, 1);
-    assert.equal(view.card?.ref, "pack:zh/coffee");
+    assert.equal(view.pool, 2);
+    if (view.card?.ref === "pack:zh/trip") similarHits += 1;
   }
+  const similarShare = similarHits / 1200;
+  assert.ok(
+    similarShare > 0.24 && similarShare < 0.42,
+    `similar-disliked share was ${similarShare.toFixed(3)}, expected ~0.32`
+  );
 });
 
-test("pauses recently liked cards within LIKE_COOLDOWN_MS while boosting aged likes 3x", async () => {
+test("smoothly ramps recently liked cards from resting weight up to gentle 1.5x lift over LIKE_COOLDOWN_MS", async () => {
   const now = Date.parse("2026-12-01T12:00:00.000Z");
-  const recentIso = new Date(now - 5 * 60_000).toISOString();
+  const freshIso = new Date(now - 60_000).toISOString();
+  const midIso = new Date(now - LIKE_COOLDOWN_MS / 2).toISOString();
   const agedIso = new Date(now - LIKE_COOLDOWN_MS - 60_000).toISOString();
 
-  const coolingMod = fake("a", [
-    card("pack:one/recent-like", { liked: true, likedAt: recentIso }),
-    card("pack:one/fresh-plain"),
-  ]);
-  for (let seed = 0; seed < 25; seed++) {
+  const freshCard = card("pack:one/recent-like", { liked: true, likedAt: freshIso });
+  const midCard = card("pack:one/mid-like", { liked: true, likedAt: midIso });
+  const agedCard = card("pack:one/aged-like", { liked: true, likedAt: agedIso });
+
+  // Continuous monotone ramp: fresh < mid < aged (no binary cliff!)
+  const wFresh = weightOf(freshCard, now);
+  const wMid = weightOf(midCard, now);
+  const wAged = weightOf(agedCard, now);
+  assert.ok(wFresh > 0.15 && wFresh < 0.35, `fresh like weight=${wFresh}`);
+  assert.ok(wMid > wFresh && wMid < wAged, `mid like weight=${wMid}`);
+  assert.equal(wAged, 1.5);
+
+  const coolingMod = fake("a", [freshCard, card("pack:one/fresh-plain")]);
+  let freshHits = 0;
+  for (let seed = 0; seed < 1200; seed++) {
     const view = await draw([coolingMod], {}, { seed, now });
-    assert.equal(view.card?.ref, "pack:one/fresh-plain");
+    if (view.card?.ref === "pack:one/recent-like") freshHits += 1;
   }
+  const freshShare = freshHits / 1200;
+  assert.ok(
+    freshShare > 0.08 && freshShare < 0.28,
+    `fresh liked share was ${freshShare.toFixed(3)}, expected ~0.17`
+  );
 
-  const onlyCooling = fake("a", [
-    card("pack:one/recent-like", { liked: true, likedAt: recentIso }),
-  ]);
-  const fallback = await draw([onlyCooling], {}, { seed: 1, now });
-  assert.equal(fallback.card?.ref, "pack:one/recent-like");
-
-  const agedMod = fake("a", [
-    card("pack:one/aged-like", { liked: true, likedAt: agedIso }),
-    card("pack:one/plain"),
-  ]);
+  const agedMod = fake("a", [agedCard, card("pack:one/plain")]);
   let agedHits = 0;
   for (let seed = 0; seed < 1200; seed++) {
     const view = await draw([agedMod], {}, { seed, now });
     if (view.card?.ref === "pack:one/aged-like") agedHits += 1;
   }
   const share = agedHits / 1200;
-  assert.ok(share > 0.68 && share < 0.82, `aged liked share was ${share.toFixed(3)}`);
+  assert.ok(share > 0.55 && share < 0.65, `aged liked share was ${share.toFixed(3)}, expected ~0.60`);
 });
 
 test("normalizeMarks parses legacy liked arrays, bounds feedback & transient ai:* maps, and strictly validates refs (C-P0-2, C-P1-3)", () => {
@@ -603,5 +636,285 @@ test("clamps future timestamps, tracks exact pack:* likeTransitions, and enforce
       "{not-json"
     );
     assert.equal(badJsonListen.status, 400);
+  });
+});
+
+test("tracks per-user shown history with opaque userKey, isolates IAP users, and avoids repeats in draw()", async () => {
+  await withTempDataDir(async () => {
+    const prevIap = process.env.IAP_ENABLED;
+    process.env.IAP_ENABLED = "true";
+    try {
+      const aliceEmail = "alice@example.test";
+      const bobEmail = "bob@example.test";
+      const aliceKey = userKeyOf(aliceEmail);
+      const bobKey = userKeyOf(bobEmail);
+
+      // Opaque 24-hex hash — never exposes raw email address.
+      assert.match(aliceKey, /^[0-9a-f]{24}$/);
+      assert.match(bobKey, /^[0-9a-f]{24}$/);
+      assert.notEqual(aliceKey, bobKey);
+      assert.equal(aliceKey.includes("alice"), false);
+
+      const aliceHeaders = {
+        "x-goog-authenticated-user-email": `accounts.google.com:${aliceEmail}`,
+      };
+      const bobHeaders = {
+        "x-goog-authenticated-user-email": `accounts.google.com:${bobEmail}`,
+      };
+
+      const cards = Array.from({ length: 8 }, (_, i) => card(`pack:seed/t-${i}`));
+      const fakeNotebook = fake("seed", cards);
+
+      // Alice records two shown events + one like via POST /api/feedback/sync.
+      const syncAlice = await callRoute(
+        marksModule,
+        "POST",
+        "/api/feedback/sync",
+        {
+          events: [
+            {
+              clientEventId: "a-s1",
+              ref: "pack:seed/t-0",
+              kind: "shown",
+              at: "2026-12-01T10:00:00.000Z",
+            },
+            {
+              clientEventId: "a-s2",
+              ref: "pack:seed/t-1",
+              kind: "shown",
+              at: "2026-12-01T10:01:00.000Z",
+            },
+            {
+              clientEventId: "a-l1",
+              ref: "pack:seed/t-2",
+              kind: "like",
+              at: "2026-12-01T10:02:00.000Z",
+            },
+          ],
+        },
+        [],
+        aliceHeaders
+      );
+      assert.equal(syncAlice.status, 200);
+      const syncJson = syncAlice.json as {
+        ok: boolean;
+        applied: number;
+        shown: Record<string, string>;
+        userKey: string;
+      };
+      assert.equal(syncJson.applied, 3);
+      assert.equal(syncJson.userKey, aliceKey);
+      assert.ok(syncJson.shown["pack:seed/t-0"]);
+      assert.ok(syncJson.shown["pack:seed/t-1"]);
+
+      // Replaying the same events is idempotent (applied === 0).
+      const replay = await callRoute(
+        marksModule,
+        "POST",
+        "/api/feedback/sync",
+        {
+          events: [
+            {
+              clientEventId: "a-s1",
+              ref: "pack:seed/t-0",
+              kind: "shown",
+              at: "2026-12-01T10:00:00.000Z",
+            },
+          ],
+        },
+        [],
+        aliceHeaders
+      );
+      assert.equal((replay.json as { applied: number }).applied, 0);
+
+      // Bob's shown history is completely isolated from Alice's.
+      const bobShown = await loadUserShown(bobEmail);
+      assert.deepEqual(bobShown, {});
+      await recordUserShownBatch(bobEmail, [
+        {
+          clientEventId: "b-s1",
+          ref: "pack:seed/t-5",
+          kind: "shown",
+          at: "2026-12-01T10:05:00.000Z",
+        },
+      ]);
+
+      // GET /api/catalog returns each user's own shown map + opaque userKey.
+      const aliceCat = (
+        await callRoute(pickModule, "GET", "/api/catalog", undefined, [fakeNotebook], aliceHeaders)
+      ).json as CatalogResponse;
+      const bobCat = (
+        await callRoute(pickModule, "GET", "/api/catalog", undefined, [fakeNotebook], bobHeaders)
+      ).json as CatalogResponse;
+
+      assert.equal(aliceCat.userKey, aliceKey);
+      assert.equal(bobCat.userKey, bobKey);
+      assert.ok(aliceCat.shown?.["pack:seed/t-0"]);
+      assert.equal(aliceCat.shown?.["pack:seed/t-5"], undefined);
+      assert.ok(bobCat.shown?.["pack:seed/t-5"]);
+      assert.equal(bobCat.shown?.["pack:seed/t-0"], undefined);
+
+      // draw() prefers never-shown cards first across seeds.
+      const shown6: Record<string, string> = {};
+      for (let i = 0; i < 6; i += 1) {
+        shown6[`pack:seed/t-${i}`] = new Date(
+          Date.parse("2026-12-01T10:00:00.000Z") + i * 60_000
+        ).toISOString();
+      }
+      const unshownPicks = new Set<string>();
+      for (let seed = 0; seed < 40; seed += 1) {
+        const view = await draw([fakeNotebook], {}, { seed, shown: shown6 });
+        assert.ok(view.card);
+        assert.equal(shown6[view.card.ref], undefined, `expected unshown card, got ${view.card.ref}`);
+        unshownPicks.add(view.card.ref);
+      }
+      // Randomizes across both remaining unshown seed cards.
+      assert.equal(unshownPicks.size, 2);
+
+      // Once all 8 cards are shown, draw() rotates within the oldest ~35% bucket (min 3: t-0, t-1, t-2)
+      // and avoids repeating the newest cards (t-3..t-7).
+      const allShown: Record<string, string> = {};
+      for (let i = 0; i < 8; i += 1) {
+        allShown[`pack:seed/t-${i}`] = new Date(
+          Date.parse("2026-12-01T10:00:00.000Z") + i * 60_000
+        ).toISOString();
+      }
+      const oldestRefs = new Set(["pack:seed/t-0", "pack:seed/t-1", "pack:seed/t-2"]);
+      for (let seed = 0; seed < 40; seed += 1) {
+        const view = await draw([fakeNotebook], {}, { seed, shown: allShown });
+        assert.ok(view.card);
+        assert.equal(
+          oldestRefs.has(view.card.ref),
+          true,
+          `expected oldest bucket draw after exhaustion, got ${view.card.ref}`
+        );
+      }
+
+      // GET /api/pick HTTP route honors per-user shown history for Alice vs Bob (C-P1-4 #1).
+      const smallCards = [card("pack:route/a"), card("pack:route/b")];
+      const smallNotebook = fake("route", smallCards);
+      await recordUserShownBatch(aliceEmail, [
+        {
+          clientEventId: "route-a-1",
+          ref: "pack:route/a",
+          kind: "shown",
+          at: "2026-12-01T11:00:00.000Z",
+        },
+      ]);
+      await recordUserShownBatch(bobEmail, [
+        {
+          clientEventId: "route-b-1",
+          ref: "pack:route/b",
+          kind: "shown",
+          at: "2026-12-01T11:00:00.000Z",
+        },
+      ]);
+      for (let seed = 0; seed < 10; seed += 1) {
+        const alicePick = (
+          await callRoute(
+            pickModule,
+            "GET",
+            `/api/pick?seed=${seed}`,
+            undefined,
+            [smallNotebook],
+            aliceHeaders
+          )
+        ).json as { card: TopicCard | null };
+        const bobPick = (
+          await callRoute(
+            pickModule,
+            "GET",
+            `/api/pick?seed=${seed}`,
+            undefined,
+            [smallNotebook],
+            bobHeaders
+          )
+        ).json as { card: TopicCard | null };
+        assert.equal(alicePick.card?.ref, "pack:route/b");
+        assert.equal(bobPick.card?.ref, "pack:route/a");
+      }
+
+      // Server recordUserShownBatch & normalizeUserShown: future clamp, monotonic timestamp
+      // protection, MAX_SHOWN_AI_REFS cap, shown-only sync leaving marks untouched, and clock-skewed like (C-P1-4 #4, B-P2-1).
+      const marksBeforeShownOnly = await loadMarks();
+      const baseNow = Date.parse("2026-12-15T12:00:00.000Z");
+      const futureBatch = await recordUserShownBatch(
+        aliceEmail,
+        [
+          {
+            clientEventId: "skew-1",
+            ref: "pack:seed/skew",
+            kind: "shown",
+            at: "2099-01-01T00:00:00.000Z",
+          },
+        ],
+        baseNow
+      );
+      assert.equal(futureBatch.applied, 1);
+      assert.equal(
+        Date.parse(futureBatch.shown["pack:seed/skew"]!),
+        baseNow + MAX_FUTURE_SKEW_MS
+      );
+
+      // Older timestamp must NOT overwrite newer shown timestamp.
+      const staleShown = await recordUserShownBatch(
+        aliceEmail,
+        [
+          {
+            clientEventId: "stale-1",
+            ref: "pack:seed/skew",
+            kind: "shown",
+            at: "2026-12-15T11:00:00.000Z",
+          },
+        ],
+        baseNow + 120_000
+      );
+      assert.equal(staleShown.applied, 0);
+      assert.equal(
+        Date.parse(staleShown.shown["pack:seed/skew"]!),
+        baseNow + MAX_FUTURE_SKEW_MS
+      );
+
+      // Shown-only sync via HTTP route leaves marks/index.json untouched.
+      const shownOnlyRes = await callRoute(
+        marksModule,
+        "POST",
+        "/api/feedback/sync",
+        {
+          events: [
+            {
+              clientEventId: "shown-only-1",
+              ref: "pack:seed/t-7",
+              kind: "shown",
+              at: "2026-12-15T12:00:00.000Z",
+            },
+          ],
+        },
+        [],
+        aliceHeaders
+      );
+      assert.equal(shownOnlyRes.status, 200);
+      assert.deepEqual(await loadMarks(), marksBeforeShownOnly);
+
+      // normalizeUserShown caps transient ai:* entries to MAX_SHOWN_AI_REFS (200) keeping newest.
+      const rawAiShown: Record<string, string> = {};
+      for (let i = 0; i < MAX_SHOWN_AI_REFS + 50; i += 1) {
+        rawAiShown[`ai:ephemeral-${i}`] = new Date(baseNow + i * 1_000).toISOString();
+      }
+      const normShown = normalizeUserShown({ shown: rawAiShown }, baseNow + 500_000);
+      assert.equal(Object.keys(normShown.shown).length, MAX_SHOWN_AI_REFS);
+      assert.equal(normShown.shown["ai:ephemeral-0"], undefined);
+      assert.ok(normShown.shown[`ai:ephemeral-${MAX_SHOWN_AI_REFS + 49}`]);
+
+      // Clock-skewed fresh like (-15s ahead of server now) stays at LIKED_FRESH_WEIGHT instead of jumping to 1.5x.
+      const skewedLikeCard = card("pack:skew/like", {
+        liked: true,
+        likedAt: new Date(baseNow + 15_000).toISOString(),
+      });
+      assert.equal(weightOf(skewedLikeCard, baseNow), LIKED_FRESH_WEIGHT);
+    } finally {
+      if (prevIap === undefined) delete process.env.IAP_ENABLED;
+      else process.env.IAP_ENABLED = prevIap;
+    }
   });
 });

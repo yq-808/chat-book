@@ -7,6 +7,7 @@
  * files and `{ liked: Record<string, string> }` timestamp maps.
  */
 
+import { createHash } from "node:crypto";
 import { CACHE, cached, invalidatePrefix } from "./cache.js";
 import { isSafeId, parseRef } from "./refs.js";
 import { normalizeOpenerSignature } from "./similarity.js";
@@ -32,6 +33,7 @@ export { normalizeOpenerSignature };
 
 export type FeedbackKind = "like" | "dislike";
 export type MarkActionKind = FeedbackKind | "clear";
+export type SyncEventKind = MarkActionKind | "shown";
 
 export interface FeedbackEntry {
   ref: TopicRef;
@@ -48,13 +50,18 @@ export interface FeedbackEntry {
 export interface FeedbackSyncEvent {
   clientEventId: string;
   ref: TopicRef;
-  kind: MarkActionKind;
+  kind: SyncEventKind;
   at: string;
   opener?: string;
   sourceId?: string;
   sourceTitle?: string;
   depth?: Depth;
   tags?: string[];
+}
+
+export interface UserShownState {
+  shown: Record<TopicRef, string>;
+  processedEventIds?: string[];
 }
 
 export interface FeedbackInput {
@@ -500,7 +507,12 @@ export async function applyFeedbackBatch(
         continue;
       }
 
-      const outcome = applyMutation(current, ev, true, nowMs);
+      const outcome = applyMutation(
+        current,
+        { ...ev, kind: ev.kind },
+        true,
+        nowMs
+      );
       seen.add(id);
       orderedIds.push(id);
       if (outcome.changed) {
@@ -542,5 +554,184 @@ export function decorate(cards: TopicCard[], marks: Marks): TopicCard[] {
       disliked,
       ...(likedAt ? { likedAt } : {}),
     };
+  });
+}
+
+export const MAX_SHOWN_PACK_REFS = 2_000;
+export const MAX_SHOWN_AI_REFS = 200;
+export const MAX_PROCESSED_SHOWN_IDS = 300;
+
+/**
+ * Deterministic opaque per-user key (24 hex chars) derived from the
+ * authenticated user identifier (`requestUser`). Avoids storing raw emails in
+ * object-store filenames or leaking PII back to clients.
+ */
+export function userKeyOf(user: string): string {
+  const normalized = user.trim().toLowerCase() || "local";
+  return createHash("sha256").update(normalized).digest("hex").slice(0, 24);
+}
+
+function userShownKey(userKey: string): string {
+  return `marks/shown/${userKey}.json`;
+}
+
+function boundShownMap(
+  rawShown: Record<TopicRef, string>
+): Record<TopicRef, string> {
+  type Entry = { ref: TopicRef; at: string; ms: number; order: number };
+  const aiItems: Entry[] = [];
+  const packItems: Entry[] = [];
+  let order = 0;
+
+  for (const [ref, at] of Object.entries(rawShown)) {
+    const item: Entry = {
+      ref,
+      at,
+      ms: parseTimestampMs(at),
+      order: order++,
+    };
+    if (ref.startsWith("ai:")) aiItems.push(item);
+    else packItems.push(item);
+  }
+
+  const keepTop = (items: Entry[], cap: number): Set<TopicRef> => {
+    if (items.length <= cap) return new Set(items.map((x) => x.ref));
+    const sorted = [...items].sort((a, b) =>
+      a.ms !== b.ms ? a.ms - b.ms : a.order - b.order
+    );
+    return new Set(sorted.slice(-cap).map((x) => x.ref));
+  };
+
+  const keptAi = keepTop(aiItems, MAX_SHOWN_AI_REFS);
+  const keptPack = keepTop(packItems, MAX_SHOWN_PACK_REFS);
+  const shown: Record<TopicRef, string> = {};
+  for (const [ref, at] of Object.entries(rawShown)) {
+    if (ref.startsWith("ai:") ? keptAi.has(ref) : keptPack.has(ref)) {
+      shown[ref] = at;
+    }
+  }
+  return shown;
+}
+
+export function normalizeUserShown(
+  raw: unknown,
+  nowMs = Date.now()
+): UserShownState {
+  if (!raw || typeof raw !== "object") {
+    return { shown: {} };
+  }
+  const rec = raw as Record<string, unknown>;
+  const rawShown: Record<TopicRef, string> = {};
+  if (rec.shown && typeof rec.shown === "object" && !Array.isArray(rec.shown)) {
+    for (const [ref, ts] of Object.entries(
+      rec.shown as Record<string, unknown>
+    )) {
+      if (isValidRef(ref)) {
+        rawShown[ref] = clampIsoTimestamp(ts, LEGACY_LIKE_AT, nowMs);
+      }
+    }
+  }
+  const processedEventIds = Array.isArray(rec.processedEventIds)
+    ? rec.processedEventIds
+        .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+        .slice(-MAX_PROCESSED_SHOWN_IDS)
+    : undefined;
+  return {
+    shown: boundShownMap(rawShown),
+    ...(processedEventIds && processedEventIds.length > 0
+      ? { processedEventIds }
+      : {}),
+  };
+}
+
+async function readUserShown(
+  userKey: string,
+  nowMs = Date.now()
+): Promise<UserShownState> {
+  const key = userShownKey(userKey);
+  const raw = await getStore().get(key);
+  if (!raw) return { shown: {} };
+  try {
+    return normalizeUserShown(JSON.parse(raw) as unknown, nowMs);
+  } catch {
+    console.error(`[marks] ${key} is not valid JSON — starting from empty`);
+    return { shown: {} };
+  }
+}
+
+const SHOWN_CACHE_PREFIX = "shown:";
+
+async function saveUserShown(
+  userKey: string,
+  state: UserShownState,
+  nowMs = Date.now()
+): Promise<UserShownState> {
+  const normalized = normalizeUserShown(state, nowMs);
+  await getStore().put(
+    userShownKey(userKey),
+    JSON.stringify(normalized, null, 2)
+  );
+  invalidatePrefix(`${SHOWN_CACHE_PREFIX}${userKey}`);
+  return {
+    shown: { ...normalized.shown },
+    ...(normalized.processedEventIds
+      ? { processedEventIds: [...normalized.processedEventIds] }
+      : {}),
+  };
+}
+
+/** Loads the per-user shown history map (`ref -> ISO timestamp last shown`). */
+export async function loadUserShown(
+  user: string
+): Promise<Record<TopicRef, string>> {
+  const key = userKeyOf(user);
+  const state = await cached(`${SHOWN_CACHE_PREFIX}${key}`, () =>
+    readUserShown(key)
+  );
+  return { ...state.shown };
+}
+
+/** Idempotently records a batch of `"shown"` display events for a specific user. */
+export async function recordUserShownBatch(
+  user: string,
+  events: FeedbackSyncEvent[],
+  nowMs = Date.now()
+): Promise<{ applied: number; shown: Record<TopicRef, string> }> {
+  const key = userKeyOf(user);
+  const fallbackIso = new Date(nowMs).toISOString();
+  const bounded = events.slice(0, MAX_SYNC_EVENTS).map((ev) => ({
+    ...ev,
+    at: clampIsoTimestamp(ev.at, fallbackIso, nowMs),
+  }));
+
+  return enqueueWrite(async () => {
+    const current = await readUserShown(key, nowMs);
+    const seen = new Set(current.processedEventIds ?? []);
+    const orderedIds = [...(current.processedEventIds ?? [])];
+    let applied = 0;
+
+    for (const ev of bounded) {
+      if (ev.kind !== "shown") continue;
+      const id = cleanText(ev.clientEventId, 128);
+      if (!id || seen.has(id)) continue;
+      if (!isValidRef(ev.ref)) continue;
+
+      const prevMs = parseTimestampMs(current.shown[ev.ref]);
+      const nextMs = parseTimestampMs(ev.at);
+      if (nextMs >= prevMs) {
+        current.shown[ev.ref] = ev.at;
+        applied += 1;
+      }
+      seen.add(id);
+      orderedIds.push(id);
+    }
+
+    if (orderedIds.length !== (current.processedEventIds?.length ?? 0)) {
+      current.processedEventIds = orderedIds.slice(-MAX_PROCESSED_SHOWN_IDS);
+      const saved = await saveUserShown(key, current, nowMs);
+      return { applied, shown: saved.shown };
+    }
+
+    return { applied, shown: { ...current.shown } };
   });
 }

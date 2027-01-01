@@ -3,42 +3,42 @@
 Something to say when the table goes quiet.
 
 Open it and the entire screen is a warm sheet of writing paper (`100vw × 100dvh`)
-with a sentence already written on it — not a subject like "travel", and not a
-card framed by borders, tags, buttons, or small print, just a sentence you can
-read out to a group, with two follow-ups underneath for when the first answer
-runs dry. Swipe **right** to like (`👍`) and slide to the next sheet, or
-**left** to pass (`👎`) and slide to the next sheet — the entire sheet of paper
-moves 1:1 with your thumb, tilts gently, casts a subtle paper-edge shadow to
-reveal the real upcoming sheet of ink-on-paper pre-staged underneath, and flies
-aside seamlessly.
+with a single English sentence already written on it — not a subject like
+"travel", and not a card framed by borders, tags, buttons, or small print, just
+one sentence you can read out to a group. Swipe **right** to like (`👍`) and
+slide to the next sheet, or **left** to pass (`👎`) and slide to the next
+sheet — the entire sheet of paper moves 1:1 with your thumb, tilts gently,
+casts a subtle paper-edge shadow to reveal the real upcoming sheet of
+ink-on-paper pre-staged underneath, and flies aside seamlessly.
 
 ```
   Anything from this week that's still
   on your mind?
-
-  ------------------------------------------
-  → Is it the good kind or the other kind?
-  → Does it usually stay this long?
 ```
 
 Pure paper and crisp ink, and that is the whole screen: zero buttons, zero
-links, zero headers, zero topic labels or badges, zero instructions, zero small
-text. Swipe right or left anywhere on the sheet (with a `24px` screen-edge guard
-on `.pick-card`, `touch-action: pan-y`, and `overscroll-behavior: none` so iOS
-Safari's edge Back/Forward swipe stays untouched without rubber-band bounce),
-while every data update runs silently in the background.
+links, zero headers, zero topic labels or badges, zero instructions, zero
+follow-up small text. Swipe right or left anywhere on the sheet (with a `24px`
+screen-edge guard on `.pick-card`, `touch-action: pan-y`, and
+`overscroll-behavior: none` so iOS Safari's edge Back/Forward swipe stays
+untouched without rubber-band bounce), while every data update runs silently in
+the background.
 
 When `GEMINI_API_KEY` is configured, Chat Book listens continuously in the
 background with no Listen button and no status banner. Silent windows are
-skipped locally, quiet rooms leave the screen alone, and fresh ready-to-read
-topics blend seamlessly into the deck while preserving your history. Every
-generated topic (`opener`, `followups`, and `heard`) is written in **natural,
-idiomatic spoken English** regardless of what language is spoken at the table,
-with defensive non-English/CJK filtering and automatic `localStorage` migration
-purging any legacy cached non-English cards. Live conversation audio is treated
-as a conversational clue rather than a rigid fence, balancing 1–2
-context-grounded bridges with 1–2 divergent, serendipitous pivots guided by
-your style preferences.
+skipped locally, quiet rooms leave the screen alone, and fresh ideas never
+auto-turn the visible sheet or hijack the next fixed 2–3 swipes. Instead,
+ambient audio exerts a **continuous, subtle, laterally divergent undercurrent**
+over time: Gemini avoids re-asking about the exact topic already on the table
+(jumping at least 2 of 3 suggestions into fresh life domains and keeping the
+3rd an oblique two-hop leap), incoming English cards blend into the unified
+background pool with smooth recency decay and a soft probabilistic share cap
+(`<= 20%` baseline, damped back-to-back), and decaying room cues gently nudge
+overlapping seed cards slightly down (`0.78x–1.0x`) so upcoming topics keep
+branching into fresh territory. Every generated topic (`opener` and `heard`) is
+written in **natural, idiomatic spoken English** regardless of what language is
+spoken at the table, with defensive non-English/CJK filtering and automatic
+`localStorage` migration purging any legacy cached non-English cards.
 
 On a laptop you can drag the sheet with a mouse or use the keyboard (`→` like &
 next, `←` pass & next, `↑` or `Backspace` back, `↓` or `Space` neutral next).
@@ -57,26 +57,29 @@ conversation, and the cost of it lands on whoever at that table did not want a
 turn.
 
 So a card asks once, to the air, and then leaves it there. Anyone can pick it
-up, anyone can let it pass, and it is worth more than one answer. The follow-ups
-work the same way: they widen (*anyone else find that?*, *does it go the other
-way?*) rather than pressing whoever spoke or naming who is up next.
+up, anyone can let it pass, and it is worth more than one answer.
 
 ## What's in it
 
 **Packs** are the shelf — themed sets of English topics: Rescue, Warm-ups, Right
 now, Memory lane, Hypotheticals, Deep cuts, Opinions, Work. Eight of them,
-seventy-odd topics, seeded by `pnpm seed`.
+seventy-five topics, seeded by `pnpm seed`. Every time you open Chat Book, it
+deals randomly from topics you haven't seen yet and records per-user shown
+history (both locally in `localStorage` and per signed-in user via an opaque
+hash under `marks/shown/<userKey>.json` on the server, synced silently in the
+background) so previously displayed questions stay out of your way until you
+have cycled through the pool, then rotate from the least-recently-shown bucket.
 
-**Silent 👍 / 👎 feedback & style persona** work across every sheet (notebook,
-bundled starter, and AI alike) purely in the background. Swiping left (`👎`)
-flies past a topic and suppresses both that card and closely phrased variants
-from resurfacing. Swiping right (`👍`) likes the card idempotently (going Back
-and swiping right again keeps it liked without duplicate sync ops), pauses it
-briefly on a resurfacing cooldown so it does not repeat right away, and brings
-it back more often later. Once you have recorded two or more marks, Chat Book
-silently infers a style profile in the background that guides both offline draws
-(while preserving a serendipitous exploration floor so fresh themes always stay
-discoverable) and online AI suggestions.
+**Silent, non-absolute 👍 / 👎 feedback & style persona** work across every
+sheet (notebook, bundled starter, and AI alike) purely in the background as a
+continuous, subtle drift rather than hard rules. Swiping left (`👎`) moves on
+and softly attenuates that card (and closely phrased variants) rather than
+hard-banning them forever. Swiping right (`👍`) likes the card idempotently
+(going Back and swiping right again keeps it liked without duplicate sync ops),
+rests it gently at low weight right after liking, and smoothly ramps it up to a
+subtle preference over time rather than jumping on a binary cliff. Cumulative
+marks gently tilt a `tanh`-smoothed style profile (`0.65x–1.45x`) in the
+background so fresh themes always remain discoverable.
 
 **Imperceptible poor-network, lie-fi, captive-portal & offline resilience.**
 Chat Book is built for basement pubs, subway tunnels, flaky 2G, and hotel or

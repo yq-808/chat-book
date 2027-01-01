@@ -28,6 +28,7 @@
  */
 
 import { expect, test, type Page } from "@playwright/test";
+import { isolateTestState, type SyncedEvent } from "./helpers.js";
 
 // Narrow browser globals so `tsc -p tsconfig.typecheck.json` stays on `lib: ["ES2022"]`.
 interface LocalElement {
@@ -59,11 +60,6 @@ interface TransformReadout {
   passAlpha: number;
 }
 
-interface SyncedEvent {
-  ref?: string;
-  kind?: string;
-}
-
 interface StoredState {
   catalog?: Array<{ ref: string }>;
   feedback?: Record<string, { ref: string; kind: "like" | "dislike"; opener?: string }>;
@@ -85,63 +81,7 @@ async function isolateServerMarks(
   page: Page,
   opts: { maxCards?: number } = {}
 ): Promise<{ syncedEvents: SyncedEvent[] }> {
-  const syncedEvents: SyncedEvent[] = [];
-
-  await page.route("**/api/catalog", async (route) => {
-    const response = await route.fetch();
-    const json = (await response.json()) as {
-      cards: Array<Record<string, unknown>>;
-      generatedAt: string;
-    };
-    const cleanCards = json.cards.map((card) => ({
-      ...card,
-      liked: false,
-      disliked: false,
-      likedAt: undefined,
-    }));
-    const selected =
-      typeof opts.maxCards === "number"
-        ? cleanCards.slice(0, opts.maxCards)
-        : cleanCards;
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        cards: selected,
-        marks: { liked: {}, disliked: {}, feedback: [] },
-        generatedAt: json.generatedAt,
-      }),
-    });
-  });
-
-  await page.route("**/api/feedback/sync", async (route) => {
-    const body = (route.request().postDataJSON() ?? { events: [] }) as {
-      events?: SyncedEvent[];
-    };
-    const events = Array.isArray(body.events) ? body.events : [];
-    syncedEvents.push(...events);
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        ok: true,
-        applied: events.length,
-        marks: { liked: {}, disliked: {}, feedback: [] },
-      }),
-    });
-  });
-
-  await page.route("**/api/marks", async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        ok: true,
-        marks: { liked: {}, disliked: {}, feedback: [] },
-      }),
-    });
-  });
-
+  const { syncedEvents } = await isolateTestState(page, opts);
   return { syncedEvents };
 }
 
@@ -384,15 +324,11 @@ test.describe("Tinder horizontal swipe gestures", () => {
       )
     ).toBe(true);
 
-    for (let i = 0; i < 8; i += 1) {
+    for (let i = 0; i < 4; i += 1) {
       const current = (await page.locator(".topic .opener").innerText()).trim();
       expect(current).not.toBe(dislikedOpener);
       await page.keyboard.press("ArrowDown");
-      if (i < 3) {
-        await expect(page.locator(".topic .opener")).not.toHaveText(current);
-      } else {
-        await page.waitForTimeout(50);
-      }
+      await expect(page.locator(".topic .opener")).not.toHaveText(current);
     }
     expect((await page.locator(".topic .opener").innerText()).trim()).not.toBe(dislikedOpener);
   });
@@ -492,7 +428,7 @@ test.describe("Tinder horizontal swipe gestures", () => {
     await page.keyboard.press("Space");
     await expect(page.locator(".topic .opener")).toHaveText(first);
     expect((await readDealTransform(page)).tx).toBeGreaterThan(35);
-    expect(syncedEvents).toHaveLength(0);
+    expect(syncedEvents.filter((e) => e.kind !== "shown")).toHaveLength(0);
 
     // Lifting an unrelated second finger (touchId = 2) must NOT terminate touchId = 1's drag.
     await page.evaluate(() => {
@@ -521,7 +457,7 @@ test.describe("Tinder horizontal swipe gestures", () => {
       target.dispatchEvent(ev);
     });
     expect((await readDealTransform(page)).tx).toBeGreaterThan(35);
-    expect(syncedEvents).toHaveLength(0);
+    expect(syncedEvents.filter((e) => e.kind !== "shown")).toHaveLength(0);
 
     // Cancelling touchId = 1 springs back cleanly and ignores trailing move/end from that touch.
     await page.evaluate(() => {
@@ -557,7 +493,7 @@ test.describe("Tinder horizontal swipe gestures", () => {
     await expect.poll(async () => Math.abs((await readDealTransform(page)).tx)).toBeLessThan(1);
     await expect.poll(async () => (await readDealTransform(page)).opacity).toBeGreaterThan(0.95);
     await expect(page.locator(".topic .opener")).toHaveText(first);
-    expect(syncedEvents).toHaveLength(0);
+    expect(syncedEvents.filter((e) => e.kind !== "shown")).toHaveLength(0);
   });
 
   test("11. B-P1-1: commit promotes pre-staged underlay opener synchronously via useLayoutEffect with underlay immediately hidden", async ({
@@ -635,13 +571,13 @@ test.describe("Tinder horizontal swipe gestures", () => {
     await touchPeekAndReverseFlick(160, 275, 256, 236);
     await expect.poll(async () => Math.abs((await readDealTransform(page)).tx)).toBeLessThan(1);
     await expect(page.locator(".topic .opener")).toHaveText(first);
-    expect(syncedEvents).toHaveLength(0);
+    expect(syncedEvents.filter((e) => e.kind !== "shown")).toHaveLength(0);
 
     // Symmetrically drag left to -115px, peek, flick back right lifting at -76px (<= -72px threshold, vx > +0.25) -> vetoed!
     await touchPeekAndReverseFlick(240, 125, 144, 164);
     await expect.poll(async () => Math.abs((await readDealTransform(page)).tx)).toBeLessThan(1);
     await expect(page.locator(".topic .opener")).toHaveText(first);
-    expect(syncedEvents).toHaveLength(0);
+    expect(syncedEvents.filter((e) => e.kind !== "shown")).toHaveLength(0);
   });
 });
 

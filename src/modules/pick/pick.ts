@@ -1,14 +1,16 @@
 /**
  * Dealing one topic.
  *
- * Weighted draw over every enabled module's topic pool, respecting:
- * - Strong dislike exclusion by ref, normalized signature, and CJK/English
- *   near-duplicate similarity (falls back only if 100% of eligible cards are disliked)
- * - Recent-like resurfacing cooldown (`LIKE_COOLDOWN_MS`, falls back if pool would be empty)
- * - 3x weight boost for aged likes outside cooldown
+ * Weighted draw over every enabled module's topic pool with continuous,
+ * non-absolute taste influence:
+ * - Soft dislike attenuation (`DISLIKE_CARD_WEIGHT` exact, `SIMILAR_DISLIKE_WEIGHT`
+ *   near-duplicate) instead of hard quarantine
+ * - Smooth like weight recovery curve (`LIKED_FRESH_WEIGHT` -> `LIKED_WEIGHT`
+ *   over `LIKE_COOLDOWN_MS`) instead of binary cliffs
+ * - Per-user anti-repeat `shown` ordering (never-shown first, then oldest ~35%)
  */
 
-import type { Marks } from "../../core/marks.js";
+import { MAX_FUTURE_SKEW_MS, type Marks } from "../../core/marks.js";
 import type { ModuleDef, TopicScope } from "../../core/modules.js";
 import {
   DISLIKE_SIMILARITY_THRESHOLD,
@@ -28,10 +30,19 @@ export const TONES: Record<Tone, Depth[]> = {
 export const asTone = (value: string | null | undefined): Tone | undefined =>
   value === "fun" || value === "real" ? value : undefined;
 
-/** How much more often an aged liked topic comes up. */
-export const LIKED_WEIGHT = 3;
+/** Subtle steady-state lift for an aged liked topic (non-absolute). */
+export const LIKED_WEIGHT = 1.5;
 
-/** Cooldown window during which a freshly liked topic pauses before resurfacing. */
+/** Gentle resting weight immediately after liking before smoothly ramping up. */
+export const LIKED_FRESH_WEIGHT = 0.2;
+
+/** Soft attenuation for an exact disliked topic (lower probability, never 0%). */
+export const DISLIKE_CARD_WEIGHT = 0.22;
+
+/** Soft attenuation for a topic phrased similarly to a disliked one. */
+export const SIMILAR_DISLIKE_WEIGHT = 0.48;
+
+/** Recovery window over which a freshly liked topic ramps smoothly to `LIKED_WEIGHT`. */
 export const LIKE_COOLDOWN_MS = 20 * 60_000;
 
 export interface DrawOptions {
@@ -49,6 +60,8 @@ export interface DrawOptions {
   now?: number;
   /** Optional feedback marks for signature & similarity dislike suppression. */
   marks?: Marks;
+  /** Optional per-user shown history (`ref -> ISO timestamp`) to avoid repeats across sessions. */
+  shown?: Record<string, string>;
 }
 
 interface DislikedContext {
@@ -98,25 +111,22 @@ function buildDislikedContext(all: TopicCard[], marks?: Marks): DislikedContext 
   return { refs, signatures, openers };
 }
 
-function isServerCardDislikedOrSimilar(
-  card: TopicCard,
-  ctx: DislikedContext
-): boolean {
-  if (card.disliked || ctx.refs.has(card.ref)) return true;
-  if (ctx.signatures.size === 0 && ctx.openers.length === 0) return false;
+function serverDislikeWeight(card: TopicCard, ctx: DislikedContext): number {
+  if (card.disliked || ctx.refs.has(card.ref)) return DISLIKE_CARD_WEIGHT;
+  if (ctx.signatures.size === 0 && ctx.openers.length === 0) return 1;
 
   const cardSig = normalizeOpenerSignature(card.topic.opener);
-  if (cardSig && ctx.signatures.has(cardSig)) return true;
+  if (cardSig && ctx.signatures.has(cardSig)) return DISLIKE_CARD_WEIGHT;
 
   for (const dislikedOpener of ctx.openers) {
     if (
       tokenSimilarity(card.topic.opener, dislikedOpener) >=
       DISLIKE_SIMILARITY_THRESHOLD
     ) {
-      return true;
+      return SIMILAR_DISLIKE_WEIGHT;
     }
   }
-  return false;
+  return 1;
 }
 
 export function isCardInLikeCooldown(card: TopicCard, nowMs: number): boolean {
@@ -124,7 +134,8 @@ export function isCardInLikeCooldown(card: TopicCard, nowMs: number): boolean {
   const likedMs = Date.parse(card.likedAt);
   if (Number.isNaN(likedMs)) return false;
   const elapsed = nowMs - likedMs;
-  return elapsed >= 0 && elapsed < LIKE_COOLDOWN_MS;
+  if (elapsed < -MAX_FUTURE_SKEW_MS) return false;
+  return Math.max(0, elapsed) < LIKE_COOLDOWN_MS;
 }
 
 export async function draw(
@@ -138,7 +149,7 @@ export async function draw(
   const all = pools.flatMap((pool) => pool.cards);
 
   const depths = allowedDepths(options);
-  const depthEligible = depths
+  const eligible = depths
     ? all.filter((card) => depths.has(card.topic.depth))
     : all;
 
@@ -148,37 +159,50 @@ export async function draw(
     tone: options.tone,
   };
 
-  if (depthEligible.length === 0) {
+  if (eligible.length === 0) {
     return { card: null, pool: 0, wrapped: false, scope: scopeOut };
   }
 
-  // Strongly exclude disliked & near-duplicate cards; fall back only if 100% of eligible pool is disliked.
   const dislikedCtx = buildDislikedContext(all, options.marks);
-  const nonDisliked = depthEligible.filter(
-    (card) => !isServerCardDislikedOrSimilar(card, dislikedCtx)
-  );
-  const eligible = nonDisliked.length > 0 ? nonDisliked : depthEligible;
-
   const nowMs = options.now ?? Date.now();
   const excluded = new Set(options.exclude ?? []);
   const unseen = eligible.filter((card) => !excluded.has(card.ref));
-  const unseenReady = unseen.filter((card) => !isCardInLikeCooldown(card, nowMs));
+
+  const preferUnshownOrOldest = (pool: TopicCard[]): TopicCard[] => {
+    const shown = options.shown;
+    if (!shown || Object.keys(shown).length === 0 || pool.length <= 1) {
+      return pool;
+    }
+    const neverShown = pool.filter((card) => !shown[card.ref]);
+    if (neverShown.length > 0) return neverShown;
+
+    // All eligible cards were shown before: prefer the least-recently-shown
+    // bucket (oldest ~35%, minimum 3 cards) so recent topics stay at the back.
+    const ranked = [...pool].sort((a, b) => {
+      const aMs = Date.parse(shown[a.ref] ?? "") || 0;
+      const bMs = Date.parse(shown[b.ref] ?? "") || 0;
+      return aMs - bMs;
+    });
+    const bucketSize = Math.min(
+      ranked.length,
+      Math.max(3, Math.ceil(ranked.length * 0.35))
+    );
+    return ranked.slice(0, bucketSize);
+  };
 
   let candidates: TopicCard[];
   let wrapped = false;
 
-  if (unseenReady.length > 0) {
-    candidates = unseenReady;
-  } else if (unseen.length > 0) {
-    // Only cooldown cards remain unseen — fall back rather than dealing empty.
-    candidates = unseen;
+  if (unseen.length > 0) {
+    candidates = preferUnshownOrOldest(unseen);
   } else {
     wrapped = excluded.size > 0 && eligible.length > 0;
-    const ready = eligible.filter((card) => !isCardInLikeCooldown(card, nowMs));
-    candidates = ready.length > 0 ? ready : eligible;
+    candidates = preferUnshownOrOldest(eligible);
   }
 
-  const weights = candidates.map((card) => weightOf(card, nowMs));
+  const weights = candidates.map(
+    (card) => weightOf(card, nowMs) * serverDislikeWeight(card, dislikedCtx)
+  );
   const random = options.seed === undefined ? Math.random : mulberry32(options.seed);
   const card = candidates.length > 0 ? pickWeighted(candidates, weights, random) : null;
 
@@ -198,8 +222,16 @@ function allowedDepths(options: DrawOptions): Set<Depth> | null {
 
 export function weightOf(card: TopicCard, nowMs?: number): number {
   if (!card.liked) return 1;
-  if (nowMs !== undefined && isCardInLikeCooldown(card, nowMs)) return 1;
-  return LIKED_WEIGHT;
+  if (nowMs === undefined || !card.likedAt) return LIKED_WEIGHT;
+  const likedMs = Date.parse(card.likedAt);
+  if (Number.isNaN(likedMs)) return LIKED_WEIGHT;
+  const elapsed = nowMs - likedMs;
+  if (elapsed < -MAX_FUTURE_SKEW_MS || elapsed >= LIKE_COOLDOWN_MS) {
+    return LIKED_WEIGHT;
+  }
+  const p = Math.max(0, elapsed) / LIKE_COOLDOWN_MS;
+  const smooth = p * p * (3 - 2 * p);
+  return LIKED_FRESH_WEIGHT + smooth * (LIKED_WEIGHT - LIKED_FRESH_WEIGHT);
 }
 
 function pickWeighted<T>(items: T[], weights: number[], random: () => number): T {

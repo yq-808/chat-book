@@ -30,7 +30,6 @@ import type { ChatBookStore, DataSnapshot, FeedbackKind } from "../data/types";
 import {
   createAmbientController,
   createBrowserAmbientDeps,
-  DEFAULT_MANUAL_READ_GRACE_MS,
   MAX_DECK_HISTORY,
   type AmbientConfig,
   type AmbientController,
@@ -59,8 +58,6 @@ const FLY_OUT_DEG = 18;
 const EXIT_MS = 210;
 const SPRING_MS = 240;
 const ENTER_MS = 220;
-const AMBIENT_ENTER_PX = 8;
-const AMBIENT_ENTER_MS = 320;
 
 function computeFlyOutX(): number {
   if (typeof window === "undefined") return FLY_OUT_X;
@@ -133,18 +130,10 @@ export default function Pick() {
   snapshotRef.current = snapshot;
 
   const controllerRef = useRef<AmbientController | null>(null);
-  const lastManualNavAt = useRef(0);
-  const ambientTransition = useRef(false);
   const bufferedAmbient = useRef<ListenSuggestResponse | null>(null);
 
   const { deck, peekCard, online, waiting } = snapshot;
   const view = deck.at >= 0 ? deck.cards[deck.at] : null;
-
-  const manualReadGraceMs =
-    typeof window !== "undefined"
-      ? (window.__CHATBOOK_LISTEN_CONFIG__?.manualReadGraceMs ??
-        DEFAULT_MANUAL_READ_GRACE_MS)
-      : DEFAULT_MANUAL_READ_GRACE_MS;
 
   const pickCardRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -156,33 +145,52 @@ export default function Pick() {
   const unmounted = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   const springTimer = useRef<number | undefined>(undefined);
+  const enterRaf1 = useRef<number | undefined>(undefined);
+  const enterRaf2 = useRef<number | undefined>(undefined);
   const dragRef = useRef<DragState | null>(null);
+
+  const cancelEnterRise = useCallback(() => {
+    if (enterRaf1.current !== undefined) {
+      window.cancelAnimationFrame(enterRaf1.current);
+      enterRaf1.current = undefined;
+    }
+    if (enterRaf2.current !== undefined) {
+      window.cancelAnimationFrame(enterRaf2.current);
+      enterRaf2.current = undefined;
+    }
+  }, []);
 
   const hideUnderlay = useCallback(() => {
     const under = underlayRef.current;
-    if (!under) return;
-    under.style.transition = "none";
-    under.style.visibility = "hidden";
-    under.style.opacity = "0";
-    under.style.transform = "";
-  }, []);
+    if (under) {
+      under.style.transition = "none";
+      under.style.visibility = "hidden";
+      under.style.opacity = "0";
+      under.style.transform = "";
+    }
+    store.setInteractionLocked(false);
+  }, [store]);
 
-  const revealUnderlayProgress = useCallback((progress: number, settleMs = 0) => {
-    const under = underlayRef.current;
-    if (!under || !snapshotRef.current.peekCard) return;
-    const p = Math.max(0, Math.min(1, progress));
-    const scale = 0.988 + 0.012 * p;
-    const liftY = (1 - p) * 5;
-    const opacity = 0.92 + 0.08 * p;
-    under.style.visibility = "visible";
-    under.style.transition =
-      settleMs > 0
-        ? `transform ${settleMs}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${settleMs}ms ease`
-        : "none";
-    under.style.transform =
-      p >= 1 ? "" : `translate3d(0, ${liftY}px, 0) scale(${scale})`;
-    under.style.opacity = String(opacity);
-  }, []);
+  const revealUnderlayProgress = useCallback(
+    (progress: number, settleMs = 0) => {
+      const under = underlayRef.current;
+      if (!under || !snapshotRef.current.peekCard) return;
+      store.setInteractionLocked(true);
+      const p = Math.max(0, Math.min(1, progress));
+      const scale = 0.988 + 0.012 * p;
+      const liftY = (1 - p) * 5;
+      const opacity = 0.92 + 0.08 * p;
+      under.style.visibility = "visible";
+      under.style.transition =
+        settleMs > 0
+          ? `transform ${settleMs}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${settleMs}ms ease`
+          : "none";
+      under.style.transform =
+        p >= 1 ? "" : `translate3d(0, ${liftY}px, 0) scale(${scale})`;
+      under.style.opacity = String(opacity);
+    },
+    [store]
+  );
 
   const setStamps = useCallback(
     (likeAlpha: number, passAlpha: number, edgeAlpha = 0) => {
@@ -197,6 +205,7 @@ export default function Pick() {
 
   const placeRest = useCallback(
     (ms: number) => {
+      cancelEnterRise();
       const el = cardRef.current;
       if (!el) return;
       el.style.transition =
@@ -210,11 +219,12 @@ export default function Pick() {
         hideUnderlay();
       }
     },
-    [hideUnderlay, setStamps]
+    [cancelEnterRise, hideUnderlay, setStamps]
   );
 
   const placeDrag = useCallback(
     (dx: number) => {
+      cancelEnterRise();
       const el = cardRef.current;
       if (!el) return;
       el.style.transition = "none";
@@ -237,10 +247,11 @@ export default function Pick() {
       );
       revealUnderlayProgress(progress, 0);
     },
-    [hideUnderlay, revealUnderlayProgress, setStamps]
+    [cancelEnterRise, hideUnderlay, revealUnderlayProgress, setStamps]
   );
 
   const enterRise = useCallback(() => {
+    cancelEnterRise();
     const el = cardRef.current;
     if (!el) return;
     hideUnderlay();
@@ -252,53 +263,37 @@ export default function Pick() {
     el.style.transform = "translate3d(0, 10px, 0) scale(0.985)";
     el.style.opacity = "0.35";
     setStamps(0, 0, 0);
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => placeRest(ENTER_MS))
-    );
-  }, [hideUnderlay, placeRest, setStamps]);
-
-  const enterAmbient = useCallback(() => {
-    const el = cardRef.current;
-    if (!el) return;
-    hideUnderlay();
-    if (reducedMotion()) {
-      placeRest(0);
-      return;
-    }
-    el.style.transition = "none";
-    el.style.transform = `translate3d(0, ${AMBIENT_ENTER_PX}px, 0)`;
-    el.style.opacity = "0.25";
-    setStamps(0, 0, 0);
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => placeRest(AMBIENT_ENTER_MS))
-    );
-  }, [hideUnderlay, placeRest, setStamps]);
+    enterRaf1.current = window.requestAnimationFrame(() => {
+      enterRaf1.current = undefined;
+      if (unmounted.current || dragRef.current !== null || busy.current) return;
+      enterRaf2.current = window.requestAnimationFrame(() => {
+        enterRaf2.current = undefined;
+        if (unmounted.current || dragRef.current !== null || busy.current) return;
+        placeRest(ENTER_MS);
+      });
+    });
+  }, [cancelEnterRise, hideUnderlay, placeRest, setStamps]);
 
   const applyAmbientBatch = useCallback(
     (result: ListenSuggestResponse) => {
       if (result.quiet || result.cards.length === 0) return;
 
-      if (dragRef.current !== null || busy.current || snapshotRef.current.waiting) {
+      if (
+        dragRef.current !== null ||
+        busy.current ||
+        springTimer.current !== undefined ||
+        snapshotRef.current.waiting
+      ) {
         bufferedAmbient.current = result;
         return;
       }
 
-      const inManualReadGrace =
-        lastManualNavAt.current > 0 &&
-        Date.now() - lastManualNavAt.current < manualReadGraceMs;
-
-      const blended = store.ingestAmbientSuggestions(result, {
+      store.ingestAmbientSuggestions(result, {
         isDragging: false,
-        inManualReadGrace,
         maxHistory: MAX_DECK_HISTORY,
       });
-
-      if (blended.addedCount === 0) return;
-      if (blended.advanced) {
-        ambientTransition.current = true;
-      }
     },
-    [manualReadGraceMs, store]
+    [store]
   );
 
   const flushBufferedAmbient = useCallback(() => {
@@ -307,6 +302,7 @@ export default function Pick() {
       !queued ||
       dragRef.current !== null ||
       busy.current ||
+      springTimer.current !== undefined ||
       snapshotRef.current.waiting
     ) {
       return;
@@ -316,22 +312,26 @@ export default function Pick() {
   }, [applyAmbientBatch]);
 
   const cancelActiveDrag = useCallback(() => {
+    const hadSpring = springTimer.current !== undefined;
     window.clearTimeout(springTimer.current);
     springTimer.current = undefined;
+    cancelEnterRise();
     const activeDrag = dragRef.current;
-    if (!activeDrag) return;
-    dragRef.current = null;
-    if (activeDrag.pointerId !== null) {
-      try {
-        if (pickCardRef.current?.hasPointerCapture?.(activeDrag.pointerId)) {
-          pickCardRef.current.releasePointerCapture(activeDrag.pointerId);
+    if (!activeDrag && !hadSpring) return;
+    if (activeDrag) {
+      dragRef.current = null;
+      if (activeDrag.pointerId !== null) {
+        try {
+          if (pickCardRef.current?.hasPointerCapture?.(activeDrag.pointerId)) {
+            pickCardRef.current.releasePointerCapture(activeDrag.pointerId);
+          }
+        } catch {
+          // Ignore stale pointer capture handles.
         }
-      } catch {
-        // Ignore stale pointer capture handles.
       }
     }
     placeRest(0);
-  }, [placeRest]);
+  }, [cancelEnterRise, placeRest]);
 
   const springBack = useCallback(() => {
     const ms = reducedMotion() ? 0 : SPRING_MS;
@@ -362,7 +362,6 @@ export default function Pick() {
       cancelActiveDrag();
       const isLike = kind === "like";
       const flyOutX = computeFlyOutX();
-      lastManualNavAt.current = Date.now();
       busy.current = true;
       pending.current = "swipe";
       promotedUnderlayRef.current = snap.peekCard?.ref ?? null;
@@ -383,10 +382,9 @@ export default function Pick() {
       window.clearTimeout(timer.current);
       timer.current = window.setTimeout(() => {
         timer.current = undefined;
-        busy.current = false;
         store.setFeedback(active, kind);
         void Promise.resolve(store.goForward()).finally(() => {
-          if (unmounted.current || timer.current !== undefined || busy.current) {
+          if (unmounted.current || timer.current !== undefined) {
             return;
           }
           const nextSnap = store.getSnapshot();
@@ -401,6 +399,7 @@ export default function Pick() {
             pending.current === "swipe" &&
             nextKey === shownKey.current
           ) {
+            busy.current = false;
             pending.current = null;
             if (
               promotedUnderlayRef.current &&
@@ -432,7 +431,6 @@ export default function Pick() {
     if (busy.current || snapshotRef.current.waiting) return;
     cancelActiveDrag();
     promotedUnderlayRef.current = null;
-    lastManualNavAt.current = Date.now();
     pending.current = "next";
     void Promise.resolve(store.goForward()).finally(() => {
       if (unmounted.current || timer.current !== undefined || busy.current) {
@@ -460,7 +458,6 @@ export default function Pick() {
     if (busy.current || snapshotRef.current.deck.at <= 0) return;
     cancelActiveDrag();
     promotedUnderlayRef.current = null;
-    lastManualNavAt.current = Date.now();
     pending.current = "back";
     store.goBack();
   }, [cancelActiveDrag, store]);
@@ -693,7 +690,6 @@ export default function Pick() {
   // Subscribe to Data Layer store and hydrate catalog / offline queue.
   useEffect(() => {
     unmounted.current = false;
-    lastManualNavAt.current = 0;
     const unsubscribe = store.subscribe(() => {
       setSnapshot(store.getSnapshot());
     });
@@ -704,10 +700,12 @@ export default function Pick() {
       timer.current = undefined;
       window.clearTimeout(springTimer.current);
       springTimer.current = undefined;
+      cancelEnterRise();
+      store.setInteractionLocked(false);
       unsubscribe();
       store.destroy();
     };
-  }, [store]);
+  }, [cancelEnterRise, store]);
 
   // Mount continuous background ambient listening controller, unified with store connectivity.
   useEffect(() => {
@@ -832,16 +830,14 @@ export default function Pick() {
   useLayoutEffect(() => {
     if (deck.at >= 0 && currentKey !== shownKey.current) {
       shownKey.current = currentKey;
-      const wasAmbient = ambientTransition.current;
+      window.clearTimeout(timer.current);
+      timer.current = undefined;
       const p = pending.current;
       const promotedRef = promotedUnderlayRef.current;
-      ambientTransition.current = false;
       pending.current = null;
       promotedUnderlayRef.current = null;
       busy.current = false;
-      if (wasAmbient) {
-        enterAmbient();
-      } else if (p === "swipe" && promotedRef && view?.card?.ref === promotedRef) {
+      if (p === "swipe" && promotedRef && view?.card?.ref === promotedRef) {
         // Underlay sheet was already revealed in place underneath during the swipe:
         // promote directly at rest with zero flash or re-bounce!
         placeRest(0);
@@ -854,16 +850,15 @@ export default function Pick() {
     } else if (pending.current !== null && !waiting && !busy.current) {
       pending.current = null;
       promotedUnderlayRef.current = null;
-      placeRest(SPRING_MS);
-      flushBufferedAmbient();
+      springBack();
     }
   }, [
     currentKey,
     deck.at,
-    enterAmbient,
     enterRise,
     flushBufferedAmbient,
     placeRest,
+    springBack,
     view?.card?.ref,
     waiting,
   ]);
@@ -890,13 +885,6 @@ export default function Pick() {
           {peekCard ? (
             <div className="underlay-body">
               <p className="underlay-opener">{peekCard.topic.opener}</p>
-              {peekCard.topic.followups && peekCard.topic.followups.length > 0 ? (
-                <ul className="underlay-next">
-                  {peekCard.topic.followups.map((followup, idx) => (
-                    <li key={`${idx}:${followup}`}>{followup}</li>
-                  ))}
-                </ul>
-              ) : null}
             </div>
           ) : null}
         </div>

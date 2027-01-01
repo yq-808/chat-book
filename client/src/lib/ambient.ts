@@ -34,9 +34,7 @@ import type { AiPromptContext } from "../data/types";
 import type {
   ListenStatus,
   ListenSuggestResponse,
-  PickView,
   Tone,
-  TopicCard,
 } from "./types";
 
 export const DEFAULT_WINDOW_MS = 12_000;
@@ -44,7 +42,6 @@ export const DEFAULT_MIN_RECORD_MS = 1_000;
 export const DEFAULT_MIN_AUDIO_BYTES = 100;
 export const DEFAULT_BACKOFF_BASE_MS = 5_000;
 export const DEFAULT_BACKOFF_MAX_MS = 60_000;
-export const DEFAULT_MANUAL_READ_GRACE_MS = 4_000;
 export const MAX_DECK_HISTORY = 40;
 
 export interface RecordedWindowMeta {
@@ -76,115 +73,6 @@ export function shouldSkipWindow(
   return false;
 }
 
-export interface DeckState {
-  cards: PickView[];
-  at: number;
-  furthestAt: number;
-}
-
-export interface BlendAmbientOptions {
-  tone: Tone | null;
-  poolFallback?: number;
-  isDragging?: boolean;
-  inManualReadGrace?: boolean;
-  maxHistory?: number;
-}
-
-export interface BlendAmbientResult {
-  deck: DeckState;
-  advanced: boolean;
-  addedCount: number;
-}
-
-function normalizeOpener(opener: string): string {
-  return opener.trim().toLowerCase();
-}
-
-/**
- * Blends a fresh batch of ambient AI topic suggestions into the picker's deck.
- *
- * Preserves all history up to the user's furthest visited card, replaces any
- * unseen stale queued AI cards ahead of the leading edge, deduplicates openers,
- * bounds history length, and auto-advances only when the user is idle at the
- * leading edge.
- */
-export function blendAmbientSuggestions(
-  deck: DeckState,
-  incomingCards: TopicCard[],
-  options: BlendAmbientOptions
-): BlendAmbientResult {
-  const currentView = deck.at >= 0 ? deck.cards[deck.at] : undefined;
-  const pool = currentView?.pool ?? options.poolFallback ?? 0;
-  const leadingEdge =
-    deck.cards.length === 0
-      ? -1
-      : Math.min(Math.max(deck.furthestAt, deck.at), deck.cards.length - 1);
-
-  const keptPrefix = leadingEdge >= 0 ? deck.cards.slice(0, leadingEdge + 1) : [];
-  const aheadNonAi =
-    leadingEdge >= 0
-      ? deck.cards
-          .slice(leadingEdge + 1)
-          .filter((v) => v.card !== null && !v.card.ref.startsWith("ai:"))
-      : [];
-
-  const seenOpeners = new Set<string>();
-  for (const v of keptPrefix) {
-    const op = v.card?.topic.opener;
-    if (op) seenOpeners.add(normalizeOpener(op));
-  }
-  for (const v of aheadNonAi) {
-    const op = v.card?.topic.opener;
-    if (op) seenOpeners.add(normalizeOpener(op));
-  }
-
-  const fresh: PickView[] = [];
-  for (const card of incomingCards) {
-    const key = normalizeOpener(card.topic.opener);
-    if (key && seenOpeners.has(key)) continue;
-    if (key) seenOpeners.add(key);
-    fresh.push({
-      card,
-      pool,
-      wrapped: false,
-      scope: { tone: options.tone ?? undefined },
-    });
-  }
-
-  if (fresh.length === 0) {
-    return { deck, advanced: false, addedCount: 0 };
-  }
-
-  const wasAtLeadingEdge = deck.cards.length === 0 || deck.at >= deck.furthestAt;
-  const shouldAdvance =
-    !options.isDragging && !options.inManualReadGrace && wasAtLeadingEdge;
-
-  let nextAt = shouldAdvance ? keptPrefix.length : deck.at;
-  let nextFurthestAt = shouldAdvance
-    ? keptPrefix.length
-    : Math.max(deck.furthestAt, deck.at);
-
-  const maxHistory = options.maxHistory ?? MAX_DECK_HISTORY;
-  const totalUnbounded = keptPrefix.length + fresh.length + aheadNonAi.length;
-  const maxDroppableFromHistory = Math.min(keptPrefix.length, Math.max(0, nextAt));
-  const drop =
-    totalUnbounded > maxHistory
-      ? Math.max(0, Math.min(maxDroppableFromHistory, totalUnbounded - maxHistory))
-      : 0;
-
-  const trimmedPrefix = drop > 0 ? keptPrefix.slice(drop) : keptPrefix;
-  const cards = [...trimmedPrefix, ...fresh, ...aheadNonAi];
-
-  nextAt = Math.max(0, Math.min(cards.length - 1, nextAt - drop));
-  nextFurthestAt = Math.max(0, Math.min(cards.length - 1, nextFurthestAt - drop));
-
-  return {
-    deck: { cards, at: nextAt, furthestAt: nextFurthestAt },
-    advanced: shouldAdvance,
-    addedCount: fresh.length,
-  };
-}
-
 export type AmbientMicStatus =
   | "idle"
   | "listening"
@@ -201,7 +89,6 @@ export interface AmbientConfig {
   vadSampleMs?: number;
   rmsThreshold?: number;
   minActiveFrames?: number;
-  manualReadGraceMs?: number;
   initialTone?: Tone | null;
   initiallyVisible?: boolean;
   initiallyOnline?: boolean;

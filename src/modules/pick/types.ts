@@ -1,7 +1,7 @@
 /** The shapes the picker's one page and local Data Layer consume. */
 
 import type { Marks } from "../../core/marks.js";
-import type { Depth, TopicCard } from "../../types.js";
+import type { Depth, TopicCard, TopicRef } from "../../types.js";
 import type { Tone } from "./pick.js";
 
 export interface PickView {
@@ -23,5 +23,9 @@ export interface PickView {
 export interface CatalogResponse {
   cards: TopicCard[];
   marks: Marks;
+  /** Per-user shown history (`ref -> ISO timestamp last shown`). */
+  shown?: Record<TopicRef, string>;
+  /** Opaque per-user key (hash of authenticated identity) for safe client scoping. */
+  userKey?: string;
   generatedAt: string;
 }

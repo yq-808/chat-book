@@ -7,16 +7,17 @@
  *  2. Pure zero-chrome DOM: zero `<button>`, zero `<a>`, zero `<header>`, zero
  *     topic labels/tags/pills, zero hints/counters/persona-bar/mic-hint/errors,
  *     `<meta name="theme-color">` matched to `--paper` (`#fffdf8` / `#1c1a16`),
- *     positive visible-DOM allowlist + `>= 15px` font-size floor, and icon-only
- *     drag stamps (`👍` / `👎`) hidden at rest (`opacity: 0`).
+ *     positive visible-DOM allowlist (`.topic .opener` only, `>= 24px` font-size
+ *     floor), and icon-only drag stamps (`👍` / `👎`) hidden at rest (`opacity: 0`).
  *  3. `article.topic` fills the entire `100vw x 100dvh` viewport edge-to-edge
  *     with `border-radius: 0px`, `box-shadow: none`, and centered readable copy.
- *  4. Max-length (`220`-char opener + two `110`-char follow-ups) English cards
+ *  4. Max-length (`220`-char opener, omitting follow-up lines) English cards
  *     never clip top or bottom across `390x844`, `1280x800`, `844x390`, and
  *     `844x320` landscape/short viewports (regression test for A-P1-1).
  */
 
 import { expect, test, type Page } from "@playwright/test";
+import { isolateTestState } from "./helpers.js";
 
 // Narrow browser globals so `tsc -p tsconfig.typecheck.json` stays on `lib: ["ES2022"]`.
 interface Measurable {
@@ -75,6 +76,7 @@ const overflow = (page: Page): Promise<{ x: number; y: number }> =>
 test("the full-screen writing paper sheet has 0px scroll overflow in EITHER direction", async ({
   page,
 }) => {
+  await isolateTestState(page);
   await page.goto("/");
   await expect(page.locator(".topic .opener")).toBeVisible();
   const over = await overflow(page);
@@ -85,6 +87,7 @@ test("the full-screen writing paper sheet has 0px scroll overflow in EITHER dire
 test("the app renders a pure full-screen paper sheet with zero buttons, links, tags, hints, or small text and paper-matched theme-color", async ({
   page,
 }) => {
+  await isolateTestState(page);
   await page.goto("/");
   await expect(page.locator(".topic .opener")).toBeVisible();
 
@@ -105,6 +108,8 @@ test("the app renders a pure full-screen paper sheet with zero buttons, links, t
   await expect(page.locator(".topic .source")).toHaveCount(0);
   await expect(page.locator(".topic .status-pill")).toHaveCount(0);
   await expect(page.locator(".topic .ai-tag")).toHaveCount(0);
+  await expect(page.locator(".topic .next")).toHaveCount(0);
+  await expect(page.locator(".underlay-next")).toHaveCount(0);
   await expect(
     page.locator('[role="button"], [role="link"], input, select, textarea, small')
   ).toHaveCount(0);
@@ -127,7 +132,7 @@ test("the app renders a pure full-screen paper sheet with zero buttons, links, t
   await expect(page.locator(".swipe-stamp.like")).toHaveCSS("opacity", "0");
   await expect(page.locator(".swipe-stamp.pass")).toHaveCSS("opacity", "0");
 
-  // Positive visible-DOM allowlist & >= 15px font-size floor (C-P2-5).
+  // Positive visible-DOM allowlist (`.topic .opener` only) & >= 24px font-size floor (C-P2-5).
   const domAudit = await page.evaluate(() => {
     const violations: string[] = [];
     const nodes = document.body.querySelectorAll("*");
@@ -162,13 +167,13 @@ test("the app renders a pure full-screen paper sheet with zero buttons, links, t
         continue;
       }
 
-      const allowed = el.matches(".topic .opener") || el.matches(".topic .next li");
+      const allowed = el.matches(".topic .opener");
       if (!allowed) {
         violations.push(`unexpected visible text element <${el.tagName.toLowerCase()} class="${el.className}">`);
         continue;
       }
       const fontPx = Number.parseFloat(cs.fontSize);
-      if (!(fontPx >= 15)) {
+      if (!(fontPx >= 24)) {
         violations.push(`small text ${cs.fontSize} on <${el.tagName.toLowerCase()}>`);
       }
     }
@@ -180,6 +185,7 @@ test("the app renders a pure full-screen paper sheet with zero buttons, links, t
 test("article.topic fills the full viewport edge-to-edge with zero card border-radius or box-shadow and centered text", async ({
   page,
 }) => {
+  await isolateTestState(page);
   await page.goto("/");
   const topic = page.locator("article.topic");
   const opener = topic.locator(".opener");
@@ -212,7 +218,7 @@ test("article.topic fills the full viewport edge-to-edge with zero card border-r
   expect(Math.abs(openerBox!.y + openerBox!.height / 2 - innerHeight / 2)).toBeLessThan(140);
 });
 
-test("max-length 220-char opener + two 110-char follow-ups never clip top or bottom across 390x844, 1280x800, 844x390, and 844x320 landscape viewports (A-P1-1)", async ({
+test("max-length 220-char opener never clips top or bottom across 390x844, 1280x800, 844x390, and 844x320 landscape viewports and omits follow-up lines (A-P1-1)", async ({
   page,
 }) => {
   const maxOpener =
@@ -223,9 +229,8 @@ test("max-length 220-char opener + two 110-char follow-ups never clip top or bot
     "Does that change completely depending on whether you are out at a noisy pub or sitting around late at home?";
   expect(maxOpener.length).toBeLessThanOrEqual(220);
   expect(maxOpener.length).toBeGreaterThanOrEqual(210);
-  expect(followup1.length).toBeLessThanOrEqual(110);
-  expect(followup2.length).toBeLessThanOrEqual(110);
 
+  await isolateTestState(page);
   await page.route("**/api/catalog", async (route) => {
     await route.fulfill({
       status: 200,
@@ -247,6 +252,8 @@ test("max-length 220-char opener + two 110-char follow-ups never clip top or bot
           },
         ],
         marks: { liked: {}, disliked: {}, feedback: [] },
+        shown: {},
+        userKey: "e2e000000000000000000001",
         generatedAt: "2026-12-01T12:00:00.000Z",
       }),
     });
@@ -259,12 +266,13 @@ test("max-length 220-char opener + two 110-char follow-ups never clip top or bot
   await page.goto("/");
   await catalogReady;
   await expect(page.locator(".topic .opener")).toHaveText(maxOpener);
+  await expect(page.locator(".topic .next")).toHaveCount(0);
 
   for (const vp of [
-    { width: 390, height: 844, expectedFontPx: 23 },
-    { width: 1280, height: 800, expectedFontPx: 28 },
-    { width: 844, height: 390, expectedFontPx: 23 },
-    { width: 844, height: 320, expectedFontPx: 23 },
+    { width: 390, height: 844, expectedFontPx: 25 },
+    { width: 1280, height: 800, expectedFontPx: 30 },
+    { width: 844, height: 390, expectedFontPx: 25 },
+    { width: 844, height: 320, expectedFontPx: 25 },
   ]) {
     await page.setViewportSize({ width: vp.width, height: vp.height });
 
@@ -275,8 +283,6 @@ test("max-length 220-char opener + two 110-char follow-ups never clip top or bot
     const metrics = await page.evaluate(() => {
       const topicEl = document.querySelector("article.topic")!;
       const openerEl = document.querySelector(".topic .opener")!;
-      const items = document.body.querySelectorAll(".topic .next li");
-      const lastItem = items[items.length - 1]!;
       topicEl.scrollTop = 0;
       const sheetRect = topicEl.getBoundingClientRect();
       const openerRectTop = openerEl.getBoundingClientRect().top;
@@ -284,7 +290,7 @@ test("max-length 220-char opener + two 110-char follow-ups never clip top or bot
       const openerFontPx = Number.parseFloat(getComputedStyle(openerEl).fontSize);
 
       topicEl.scrollTop = topicEl.scrollHeight;
-      const lastBottomAfterScroll = lastItem.getBoundingClientRect().bottom;
+      const openerBottomAfterScroll = openerEl.getBoundingClientRect().bottom;
       topicEl.scrollTop = 0;
 
       return {
@@ -295,7 +301,7 @@ test("max-length 220-char opener + two 110-char follow-ups never clip top or bot
         overflowY: topicCs.overflowY,
         openerFontPx,
         openerRectTop,
-        lastBottomAfterScroll,
+        openerBottomAfterScroll,
       };
     });
 
@@ -303,9 +309,9 @@ test("max-length 220-char opener + two 110-char follow-ups never clip top or bot
     expect(Math.abs(metrics.sheetHeight - vp.height)).toBeLessThanOrEqual(1);
     expect(metrics.overflowY).toBe("auto");
     expect(metrics.openerFontPx).toBe(vp.expectedFontPx);
-    // Top of .opener must NEVER clip above viewport top (was negative under justify-content: center).
+    // Top of .opener must NEVER clip above viewport top.
     expect(metrics.openerRectTop).toBeGreaterThanOrEqual(24);
-    // Bottom of final follow-up must either already fit or scroll cleanly into view inside .topic.
-    expect(metrics.lastBottomAfterScroll).toBeLessThanOrEqual(vp.height + 1);
+    // Bottom of .opener must fit cleanly inside .topic.
+    expect(metrics.openerBottomAfterScroll).toBeLessThanOrEqual(vp.height + 1);
   }
 });

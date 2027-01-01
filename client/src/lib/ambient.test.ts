@@ -27,21 +27,18 @@ import {
   type WindowSpeechActivity,
 } from "./audio";
 import {
-  blendAmbientSuggestions,
   computeBackoffMs,
   createAmbientController,
   shouldSkipWindow,
   type AmbientDeps,
   type AmbientMicStatus,
   type AmbientRecordedWindow,
-  type DeckState,
 } from "./ambient";
+import type { TopicCard } from "./types";
 
 type ListenStatus = Awaited<ReturnType<AmbientDeps["getStatus"]>>;
 type ListenSuggestPayload = Parameters<AmbientDeps["suggest"]>[0];
 type ListenSuggestResponse = Awaited<ReturnType<AmbientDeps["suggest"]>>;
-type TopicCard = Parameters<typeof blendAmbientSuggestions>[1][number];
-type PickView = DeckState["cards"][number];
 
 const makeCard = (
   id: string,
@@ -55,13 +52,6 @@ const makeCard = (
   sourceEmoji: isAi ? "✨" : "🛟",
   liked: false,
   topic: { id, opener, followups, depth: "medium" },
-});
-
-const makeView = (id: string, opener: string, isAi = false, pool = 6): PickView => ({
-  card: makeCard(id, opener, isAi),
-  pool,
-  wrapped: false,
-  scope: { tone: undefined },
 });
 
 const makeStatus = (configured = true): ListenStatus => ({
@@ -574,124 +564,6 @@ describe("createSpeechMonitor & recordAudioWindow (A-4, A-6, C-4)", () => {
     } finally {
       g.MediaRecorder = prevRecorder;
     }
-  });
-});
-
-describe("blendAmbientSuggestions", () => {
-  it("auto-advances when idle while preserving history", () => {
-    const deck: DeckState = {
-      cards: [makeView("fix-1", "Fixture 1", false)],
-      at: 0,
-      furthestAt: 0,
-    };
-    const r = blendAmbientSuggestions(deck, [makeCard("a1", "AI 1"), makeCard("a2", "AI 2")], {
-      tone: null,
-      poolFallback: 6,
-    });
-    assert.equal(r.advanced, true);
-    assert.equal(r.addedCount, 2);
-    assert.equal(r.deck.at, 1);
-    assert.equal(r.deck.furthestAt, 1);
-    assert.equal(r.deck.cards[0]?.card?.topic.opener, "Fixture 1");
-    assert.equal(r.deck.cards[1]?.card?.topic.opener, "AI 1");
-    assert.equal(r.deck.cards[2]?.card?.topic.opener, "AI 2");
-  });
-
-  it("replaces unseen stale AI cards ahead while keeping history", () => {
-    const deck: DeckState = {
-      cards: [
-        makeView("fix-1", "Fixture 1", false),
-        makeView("old-1", "Old AI 1", true),
-        makeView("old-2", "Old AI 2", true),
-      ],
-      at: 0,
-      furthestAt: 0,
-    };
-    const r = blendAmbientSuggestions(deck, [makeCard("new-1", "New AI 1")], {
-      tone: null,
-      poolFallback: 6,
-    });
-    assert.equal(r.deck.cards[0]?.card?.topic.opener, "Fixture 1");
-    assert.equal(r.deck.cards[1]?.card?.topic.opener, "New AI 1");
-    assert.equal(
-      r.deck.cards.some((v) => v.card?.topic.opener === "Old AI 1"),
-      false
-    );
-  });
-
-  it("deduplicates identical openers case-insensitively", () => {
-    const deck: DeckState = {
-      cards: [makeView("fix-1", "Same opener", false)],
-      at: 0,
-      furthestAt: 0,
-    };
-    const r = blendAmbientSuggestions(
-      deck,
-      [
-        makeCard("d1", "  same opener  "),
-        makeCard("d2", "Unique"),
-        makeCard("d3", "unique"),
-      ],
-      { tone: null, poolFallback: 6 }
-    );
-    assert.equal(r.addedCount, 1);
-    assert.equal(r.deck.cards.length, 2);
-    assert.equal(r.deck.cards[1]?.card?.topic.opener, "Unique");
-  });
-
-  it("preserves screen when dragging, browsing back, or in manualReadGrace", () => {
-    const cards = [makeView("fix-1", "First", false), makeView("fix-2", "Second", false)];
-    const incoming = [makeCard("a1", "Fresh")];
-    const dragging = blendAmbientSuggestions({ cards, at: 1, furthestAt: 1 }, incoming, {
-      tone: null,
-      isDragging: true,
-    });
-    assert.equal(dragging.advanced, false);
-    assert.equal(dragging.deck.at, 1);
-
-    const grace = blendAmbientSuggestions({ cards, at: 1, furthestAt: 1 }, incoming, {
-      tone: null,
-      inManualReadGrace: true,
-    });
-    assert.equal(grace.advanced, false);
-    assert.equal(grace.deck.at, 1);
-
-    const browsingBack = blendAmbientSuggestions({ cards, at: 0, furthestAt: 1 }, incoming, {
-      tone: null,
-    });
-    assert.equal(browsingBack.advanced, false);
-    assert.equal(browsingBack.deck.at, 0);
-    assert.equal(browsingBack.deck.cards[2]?.card?.topic.opener, "Fresh");
-  });
-
-  it("bounds history at maxHistory while keeping visible card ref unchanged when not advancing (B-2)", () => {
-    const cards = Array.from({ length: 6 }, (_, i) => makeView(`c-${i}`, `Opener ${i}`, false));
-    const r = blendAmbientSuggestions(
-      { cards, at: 5, furthestAt: 5 },
-      [makeCard("a1", "AI 1"), makeCard("a2", "AI 2")],
-      {
-        tone: null,
-        maxHistory: 5,
-      }
-    );
-    assert.ok(r.deck.cards.length <= 5);
-    assert.equal(r.deck.cards[r.deck.at]?.card?.topic.opener, "AI 1");
-    assert.equal(r.deck.cards[r.deck.at - 1]?.card?.topic.opener, "Opener 5");
-
-    // When inManualReadGrace keeps advanced === false while trimming oldest history,
-    // deck.at shifts down by drop, while view.card.ref remains identical (`pack:rescue/c-5`).
-    const nonAdvancing = blendAmbientSuggestions(
-      { cards, at: 5, furthestAt: 5 },
-      [makeCard("a1", "AI 1"), makeCard("a2", "AI 2")],
-      {
-        tone: null,
-        inManualReadGrace: true,
-        maxHistory: 5,
-      }
-    );
-    assert.equal(nonAdvancing.advanced, false);
-    assert.notEqual(nonAdvancing.deck.at, 5);
-    assert.equal(nonAdvancing.deck.cards[nonAdvancing.deck.at]?.card?.ref, "pack:rescue/c-5");
   });
 });
 

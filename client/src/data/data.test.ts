@@ -17,16 +17,26 @@ import {
   EMPTY_PERSONA,
   EXPLORATION_FLOOR_WEIGHT,
   inferUserPersona,
+  MAX_PERSONA_WEIGHT,
+  MIN_PERSONA_WEIGHT,
   scoreCardForPersona,
 } from "./persona";
 import {
+  aiCardRecencyFactor,
+  ambientCueDivergenceMultiplier,
+  DISLIKE_CARD_WEIGHT,
+  dislikeWeightMultiplier,
   filterAmbientCards,
   isDislikedOrSimilar,
   isLikedInCooldown,
   LIKE_COOLDOWN_DRAWS,
   LIKE_COOLDOWN_MS,
+  LIKED_FRESH_WEIGHT,
+  LIKED_STEADY_WEIGHT,
+  likeWeightMultiplier,
   normalizeOpenerSignature,
   selectNextLocalCard,
+  SIMILAR_DISLIKE_WEIGHT,
   tokenSimilarity,
 } from "./scheduler";
 import {
@@ -436,11 +446,17 @@ describe("scheduler.ts — dislike suppression, CJK similarity, like cooldown, a
       true
     );
 
-    // filterAmbientCards drops fresh `ai:<uuid>` cards repeating or closely rephrasing a cooling liked opener
+    // filterAmbientCards drops exact opener echoes of active cooldowns, while allowing mildly rephrased variations through for subtle weighting.
     const ambientFiltered = filterAmbientCards(
       [
         makeCard(
-          "ai:fresh-uuid-1",
+          "ai:fresh-uuid-exact",
+          "What is a small habit that quietly improved your week?",
+          "light",
+          "ai-listen"
+        ),
+        makeCard(
+          "ai:fresh-uuid-rephrased",
           "What is a small habit that quietly improved your month?",
           "light",
           "ai-listen"
@@ -457,18 +473,19 @@ describe("scheduler.ts — dislike suppression, CJK similarity, like cooldown, a
       12,
       t0 + 2 * 60_000
     );
-    assert.equal(ambientFiltered.length, 1);
-    assert.equal(ambientFiltered[0]?.ref, "ai:fresh-uuid-2");
+    assert.equal(ambientFiltered.length, 2);
+    assert.equal(ambientFiltered.some((c) => c.ref === "ai:fresh-uuid-exact"), false);
+    assert.equal(ambientFiltered.some((c) => c.ref === "ai:fresh-uuid-2"), true);
   });
 
-  it("mixes eligible aiBank cards into offline local draws while keeping view.pool equal to notebook shelf count (Decision 3)", () => {
+  it("mixes aiBank into unified local draws with subtle bounded share, soft dislike attenuation, and honest shelf pool count (Decision 3)", () => {
     const shelf = [
       makeCard("pack:warm/1", "Morning or night — which one are you really?", "light", "warm-ups", "Warm-ups"),
       makeCard("pack:warm/2", "What is your usual coffee order?", "light", "warm-ups", "Warm-ups"),
     ];
     const aiBank = [
       makeCard("ai:good-1", "If we booked a spontaneous train tonight, where to?", "light", "ai-listen", "Weekend trip"),
-      makeCard("ai:bad-disliked", "Disliked AI topic that must stay suppressed?", "light", "ai-listen", "Skip"),
+      makeCard("ai:bad-disliked", "Disliked AI topic that gently recedes?", "light", "ai-listen", "Skip"),
       makeCard("ai:wrong-depth", "Deep philosophical AI question?", "deep", "ai-listen", "Deep"),
     ];
     const feedback: Record<string, FeedbackRecord> = {
@@ -481,28 +498,40 @@ describe("scheduler.ts — dislike suppression, CJK similarity, like cooldown, a
       },
     };
 
-    let sawAiGood = false;
-    let sawShelf = false;
-    for (let seed = 0; seed < 80; seed++) {
+    let goodAiHits = 0;
+    let dislikedAiHits = 0;
+    let shelfHits = 0;
+    const nowMs = Date.parse("2026-12-01T12:10:00.000Z");
+    const aiMeta = {
+      "ai:good-1": new Date(nowMs - 60_000).toISOString(),
+      "ai:bad-disliked": new Date(nowMs - 60_000).toISOString(),
+    };
+    for (let seed = 0; seed < 1000; seed++) {
       const res = selectNextLocalCard(shelf, {
         tone: "fun",
         aiBank,
+        aiMeta,
         feedback,
         cooldowns: {},
         persona: EMPTY_PERSONA,
         drawCounter: seed,
-        nowMs: Date.parse("2026-12-01T12:10:00.000Z"),
+        nowMs,
         seed,
       });
       // `pool` must remain 2 (the notebook shelf count), never 3!
       assert.equal(res.pool, 2);
-      assert.notEqual(res.card?.ref, "ai:bad-disliked");
       assert.notEqual(res.card?.ref, "ai:wrong-depth");
-      if (res.card?.ref === "ai:good-1") sawAiGood = true;
-      if (res.card?.ref.startsWith("pack:")) sawShelf = true;
+      if (res.card?.ref === "ai:good-1") goodAiHits += 1;
+      if (res.card?.ref === "ai:bad-disliked") dislikedAiHits += 1;
+      if (res.card?.ref.startsWith("pack:")) shelfHits += 1;
     }
-    assert.equal(sawAiGood, true);
-    assert.equal(sawShelf, true);
+    // AI cards blend softly (< 30% combined, never hijacking the stream), and disliked AI recedes softly without 0% quarantine.
+    assert.ok(shelfHits > 700, `expected shelf majority > 700/1000, got ${shelfHits}`);
+    assert.ok(goodAiHits > 40, `expected subtle AI mixing > 40/1000, got ${goodAiHits}`);
+    assert.ok(
+      goodAiHits > dislikedAiHits * 2,
+      `expected goodAi (${goodAiHits}) >> dislikedAi (${dislikedAiHits})`
+    );
   });
 
   it("falls back when 100% of pool is disliked, filters ambient cards, and preserves serendipitous exploration floor", () => {
@@ -614,7 +643,7 @@ describe("store.ts — offline-first snapshot store, race safety, cooldown hydra
     let catalogCalls = 0;
     let pickCalls = 0;
     let syncShouldFail = true;
-    const syncedBatches: unknown[][] = [];
+    const syncedBatches: Array<Array<{ ref: string; kind: string }>> = [];
 
     const store1 = createChatBookStore({
       storage: backing,
@@ -697,7 +726,12 @@ describe("store.ts — offline-first snapshot store, race safety, cooldown hydra
     syncShouldFail = false;
     await storeOffline.flushPendingSync();
     assert.equal(syncedBatches.length, 1);
-    assert.equal(syncedBatches[0]?.length, 2);
+    const feedbackEvents = (syncedBatches[0] ?? []).filter(
+      (ev) => ev.kind === "like" || ev.kind === "dislike" || ev.kind === "clear"
+    );
+    const shownEvents = (syncedBatches[0] ?? []).filter((ev) => ev.kind === "shown");
+    assert.equal(feedbackEvents.length, 2);
+    assert.ok(shownEvents.length >= 2);
     assert.equal(storeOffline.getSnapshot().pendingSyncCount, 0);
 
     // Warm-start transient 503 enters silent degraded state (online=false, single-flight reconnect scheduled) while keeping cached deck intact
@@ -903,13 +937,17 @@ describe("store.ts — offline-first snapshot store, race safety, cooldown hydra
     );
     assert.ok(store.getAiContext().dislikedOpeners.includes(first.topic.opener));
 
-    // Reconnecting flushes queued ops cleanly.
+    // Reconnecting flushes queued ops cleanly (feedback + shown events).
     store.setOnline(true);
     await store.flushPendingSync();
     assert.equal(store.getSnapshot().pendingSyncCount, 0);
-    assert.equal(syncedEvents.length, 2);
-    assert.equal(syncedEvents[0]?.kind, "like");
-    assert.equal(syncedEvents[1]?.kind, "dislike");
+    const feedbackSynced = syncedEvents.filter(
+      (e) => e.kind === "like" || e.kind === "dislike" || e.kind === "clear"
+    );
+    assert.equal(feedbackSynced.length, 2);
+    assert.equal(feedbackSynced[0]?.kind, "like");
+    assert.equal(feedbackSynced[1]?.kind, "dislike");
+    assert.ok(syncedEvents.some((e) => e.kind === "shown" && e.ref === first.ref));
 
     store.destroy();
   });
@@ -1996,10 +2034,10 @@ describe("poor-network resilience, bundled fallback, single-flight auto-reconnec
     assert.ok(graceCard && isBundledFallbackRef(graceCard.ref));
     graceStore.destroy();
 
-    // A-P1-5 / C-P1-2: ingestAmbientSuggestions adds active ai:p1 to sessionSeen and never self-repeats on peekCard or goForward.
+    // A-P1-5 / C-P1-2: ingestAmbientSuggestions adds ai:p1 to unified aiBank and never self-repeats on peekCard or goForward.
     const { backing: aiBacking } = createFakeBackingStorage();
     let rngIdx = 0;
-    const rngVals = [0.05, 0.25, 0.5, 0.75, 0.92, 0.12, 0.63, 0.88];
+    const rngVals = [0.05, 0.25, 0.5, 0.75, 0.96, 0.12, 0.63, 0.88];
     const aiStore = createChatBookStore({
       storage: aiBacking,
       initialOnline: true,
@@ -2013,31 +2051,43 @@ describe("poor-network resilience, bundled fallback, single-flight auto-reconnec
         marks: emptyMarks(),
         generatedAt: "2027-01-01T00:00:00Z",
       }),
+      syncFeedback: async (events) => ({
+        ok: true,
+        applied: events.length,
+        marks: emptyMarks(),
+      }),
     });
-    await aiStore.init();
-    const ingested = aiStore.ingestAmbientSuggestions({
-      heard: "Weekend",
-      language: "en",
-      quiet: false,
-      model: "gemini-3.5-flash-lite",
-      cards: [makeCard("ai:p1", "AI tailored suggestion?", "light", "ai-listen", "Weekend")],
-    });
-    assert.equal(ingested.advanced, true);
-    assert.equal(
-      aiStore.getSnapshot().deck.cards[aiStore.getSnapshot().deck.at]?.card?.ref,
-      "ai:p1"
-    );
-    for (let i = 0; i < 40; i += 1) {
-      const snapBefore = aiStore.getSnapshot();
-      const activeRef = snapBefore.deck.cards[snapBefore.deck.at]?.card?.ref;
-      assert.ok(activeRef);
-      assert.notEqual(snapBefore.peekCard?.ref, activeRef, `peekCard self-repeated ${activeRef}`);
-      await aiStore.goForward();
-      const snapAfter = aiStore.getSnapshot();
-      const nextRef = snapAfter.deck.cards[snapAfter.deck.at]?.card?.ref;
-      assert.notEqual(nextRef, activeRef, `goForward self-repeated ${activeRef} on draw ${i}`);
+    try {
+      await aiStore.init();
+      const ingested = aiStore.ingestAmbientSuggestions({
+        heard: "Weekend",
+        language: "en",
+        quiet: false,
+        model: "gemini-3.5-flash-lite",
+        cards: [makeCard("ai:p1", "AI tailored suggestion?", "light", "ai-listen", "Weekend")],
+      });
+      // Ambient ingestion NEVER auto-turns an active displayed card and never hard-splices
+      // a fixed AI block onto deck.cards[1..3]; it folds into unified aiBank + ambientCues!
+      assert.equal(ingested.advanced, false);
+      assert.equal(ingested.addedCount, 1);
+      assert.equal(aiStore.getSnapshot().deck.cards.length, 1);
+      assert.equal(loadPersistedState(aiBacking).aiBank.some((c) => c.ref === "ai:p1"), true);
+      let sawAi = false;
+      for (let i = 0; i < 40; i += 1) {
+        const snapBefore = aiStore.getSnapshot();
+        const activeRef = snapBefore.deck.cards[snapBefore.deck.at]?.card?.ref;
+        assert.ok(activeRef);
+        assert.notEqual(snapBefore.peekCard?.ref, activeRef, `peekCard self-repeated ${activeRef}`);
+        await aiStore.goForward();
+        const snapAfter = aiStore.getSnapshot();
+        const nextRef = snapAfter.deck.cards[snapAfter.deck.at]?.card?.ref;
+        assert.notEqual(nextRef, activeRef, `goForward self-repeated ${activeRef} on draw ${i}`);
+        if (nextRef === "ai:p1") sawAi = true;
+      }
+      assert.equal(sawAi, true, "expected ai:p1 to surface organically across 40 unified draws");
+    } finally {
+      aiStore.destroy();
     }
-    aiStore.destroy();
 
     // A-P1-6, A-P1-7, A-P2-6 & A-P1-8: window 'online' probes /api/catalog before online=true;
     // standalone keepalive hide-flush bypasses stuck non-keepalive flush even while degraded; reportAuthPaused enters auth_paused.
@@ -2243,5 +2293,722 @@ describe("poor-network resilience, bundled fallback, single-flight auto-reconnec
     jitterStore.reportNetworkDegraded(5_000);
     assert.equal(scheduledDelays[2], 5_500); // Retry-After 5000ms + floor(0.5 * 1000) = 5500ms
     jitterStore.destroy();
+  });
+});
+
+describe("per-user shown history, randomized seed opens & zero auto-page-turn", () => {
+  const emptyMarks = () => ({ liked: {}, disliked: {}, feedback: [] });
+  const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it("selectNextLocalCard prefers unshown seeds first (by ref and opener signature), randomizes across opens, and rotates oldest bucket once exhausted", () => {
+    const pool = Array.from({ length: 8 }, (_, i) =>
+      makeCard(`pack:seed/s-${i}`, `Unique English conversation question number ${i}?`, "light")
+    );
+
+    // 6 already shown (5 by ref, 1 by opener signature via builtin starter collision) -> only s-6 & s-7 are unshown.
+    const shown: Record<string, string> = {};
+    for (let i = 0; i < 5; i += 1) {
+      shown[`pack:seed/s-${i}`] = new Date(
+        Date.parse("2027-01-01T10:00:00.000Z") + i * 60_000
+      ).toISOString();
+    }
+    const shownOpeners: Record<string, string> = {
+      [normalizeOpenerSignature(pool[5]!.topic.opener)]: "2027-01-01T10:05:00.000Z",
+    };
+
+    const picks = new Set<string>();
+    for (let seed = 0; seed < 40; seed += 1) {
+      const res = selectNextLocalCard(pool, {
+        feedback: {},
+        cooldowns: {},
+        shown,
+        shownOpeners,
+        persona: EMPTY_PERSONA,
+        drawCounter: 1,
+        nowMs: Date.parse("2027-01-01T11:00:00.000Z"),
+        seed,
+      });
+      assert.ok(res.card);
+      assert.ok(
+        res.card.ref === "pack:seed/s-6" || res.card.ref === "pack:seed/s-7",
+        `expected unshown s-6/s-7, got ${res.card.ref}`
+      );
+      picks.add(res.card.ref);
+    }
+    assert.equal(picks.size, 2);
+
+    // Exhausted: all 8 shown -> rotates randomly within oldest ~35% bucket (min 3: s-0, s-1, s-2).
+    const allShown: Record<string, string> = {};
+    for (let i = 0; i < 8; i += 1) {
+      allShown[`pack:seed/s-${i}`] = new Date(
+        Date.parse("2027-01-01T10:00:00.000Z") + i * 60_000
+      ).toISOString();
+    }
+    const oldest = new Set(["pack:seed/s-0", "pack:seed/s-1", "pack:seed/s-2"]);
+    for (let seed = 0; seed < 40; seed += 1) {
+      const res = selectNextLocalCard(pool, {
+        feedback: {},
+        cooldowns: {},
+        shown: allShown,
+        persona: EMPTY_PERSONA,
+        drawCounter: 1,
+        nowMs: Date.parse("2027-01-01T11:00:00.000Z"),
+        seed,
+      });
+      assert.ok(res.card);
+      assert.equal(oldest.has(res.card.ref), true, `expected oldest bucket, got ${res.card.ref}`);
+    }
+  });
+
+  it("avoids repeating shown seed questions across fresh app opens, never marks peekCard/goBack as shown, isolates shared-browser users via userKey, and syncs shown in background", async () => {
+    const { backing } = createFakeBackingStorage();
+    const cards = Array.from({ length: 6 }, (_, i) =>
+      makeCard(`pack:open/q-${i}`, `Fresh random conversation seed question ${i}?`, "light")
+    );
+    let fakeNow = Date.parse("2027-01-01T12:00:00.000Z");
+    const serverShownByUser: Record<string, Record<string, string>> = {
+      "aaaaaaaaaaaaaaaaaaaaaaaa": {},
+      "bbbbbbbbbbbbbbbbbbbbbbbb": {
+        "pack:open/q-0": "2027-01-01T11:00:00.000Z",
+        "pack:open/q-1": "2027-01-01T11:01:00.000Z",
+      },
+    };
+    let activeUserKey = "aaaaaaaaaaaaaaaaaaaaaaaa";
+    const syncedShownRefs: string[] = [];
+
+    const makeStore = (seedVal: number) =>
+      createChatBookStore({
+        storage: backing,
+        initialOnline: true,
+        attachWindowEvents: false,
+        shownSyncDebounceMs: 15,
+        now: () => fakeNow,
+        random: () => seedVal,
+        getCatalog: async () => ({
+          cards,
+          marks: emptyMarks(),
+          shown: { ...serverShownByUser[activeUserKey]! },
+          userKey: activeUserKey,
+          generatedAt: new Date(fakeNow).toISOString(),
+        }),
+        syncFeedback: async (events) => {
+          for (const ev of events) {
+            if (ev.kind === "shown") {
+              syncedShownRefs.push(ev.ref);
+              serverShownByUser[activeUserKey]![ev.ref] = ev.at;
+            }
+          }
+          return {
+            ok: true,
+            applied: events.length,
+            marks: emptyMarks(),
+            shown: { ...serverShownByUser[activeUserKey]! },
+            userKey: activeUserKey,
+          };
+        },
+      });
+
+    // Open 1..6 for User A: each fresh mount deals a NEVER-SHOWN card without repeating any prior open!
+    const seenAcrossOpens = new Set<string>();
+    for (let open = 0; open < 6; open += 1) {
+      fakeNow += 10_000;
+      const store = makeStore(((open * 37) % 100) / 100);
+      await store.init();
+      const snap = store.getSnapshot();
+      const displayed = snap.deck.cards[snap.deck.at]?.card;
+      const peeked = snap.peekCard;
+      assert.ok(displayed);
+      assert.equal(
+        seenAcrossOpens.has(displayed.ref),
+        false,
+        `open #${open + 1} repeated already-shown ref ${displayed.ref}`
+      );
+      seenAcrossOpens.add(displayed.ref);
+
+      // peekCard must NOT be marked as shown in persisted state!
+      const persistedNow = loadPersistedState(backing);
+      assert.ok(persistedNow.shown[displayed.ref]);
+      if (peeked && peeked.ref !== displayed.ref && !seenAcrossOpens.has(peeked.ref)) {
+        assert.equal(
+          persistedNow.shown[peeked.ref],
+          undefined,
+          `peekCard ${peeked.ref} must not be marked shown before display`
+        );
+      }
+
+      // Debounced background shown sync fires silently without changing pendingSyncCount.
+      assert.equal(snap.pendingSyncCount, 0);
+      await delay(30);
+      assert.ok(syncedShownRefs.includes(displayed.ref));
+      store.destroy();
+    }
+    assert.equal(seenAcrossOpens.size, 6);
+
+    // User B signs into the exact same browser (different opaque userKey):
+    // User A's 6 shown entries are wiped & replaced by User B's server shown history!
+    activeUserKey = "bbbbbbbbbbbbbbbbbbbbbbbb";
+    fakeNow += 10_000;
+    const storeB = makeStore(0.2);
+    await storeB.init();
+    const persistedB = loadPersistedState(backing);
+    assert.equal(persistedB.userKey, "bbbbbbbbbbbbbbbbbbbbbbbb");
+    assert.ok(persistedB.shown["pack:open/q-0"]);
+    assert.ok(persistedB.shown["pack:open/q-1"]);
+    // User A's other refs (except whichever single card was visible on switch) are isolated.
+    const visibleB = storeB.getSnapshot().deck.cards[storeB.getSnapshot().deck.at]?.card?.ref;
+    for (const ref of ["pack:open/q-2", "pack:open/q-3", "pack:open/q-4", "pack:open/q-5"]) {
+      if (ref !== visibleB) {
+        assert.equal(persistedB.shown[ref], undefined);
+      }
+    }
+    storeB.destroy();
+  });
+
+  it("ingestAmbientSuggestions never auto-flips an active sheet, and populates slot 0 only on empty deck", async () => {
+    const { backing } = createFakeBackingStorage();
+    const cards = [
+      makeCard("pack:a/1", "First warm seed question?", "light"),
+      makeCard("pack:a/2", "Second warm seed question?", "light"),
+    ];
+    const store = createChatBookStore({
+      storage: backing,
+      initialOnline: true,
+      attachWindowEvents: false,
+      fallbackCatalog: [],
+      getCatalog: async () => ({
+        cards,
+        marks: emptyMarks(),
+        generatedAt: "2027-01-01T12:00:00.000Z",
+      }),
+    });
+
+    // Empty deck before init: ambient populates slot 0 so screen isn't empty.
+    const emptyRes = store.ingestAmbientSuggestions({
+      heard: "Coffee shop",
+      language: "en",
+      quiet: false,
+      model: "gemini-3.5-flash-lite",
+      cards: [makeCard("ai:slot0", "AI opener for empty deck?", "light", "ai-listen", "Coffee")],
+    });
+    assert.equal(emptyRes.advanced, true);
+    assert.equal(store.getSnapshot().deck.cards[0]?.card?.ref, "ai:slot0");
+
+    // Non-empty deck: subsequent ambient arrivals NEVER auto-turn the visible sheet.
+    const nonEmptyRes = store.ingestAmbientSuggestions({
+      heard: "Travel stories",
+      language: "en",
+      quiet: false,
+      model: "gemini-3.5-flash-lite",
+      cards: [makeCard("ai:queued", "AI opener queued for next swipe?", "light", "ai-listen", "Travel")],
+    });
+    assert.equal(nonEmptyRes.advanced, false);
+    assert.equal(nonEmptyRes.addedCount, 1);
+    assert.equal(store.getSnapshot().deck.cards[store.getSnapshot().deck.at]?.card?.ref, "ai:slot0");
+    assert.equal(store.getSnapshot().peekCard?.ref, "ai:queued");
+
+    // Only manual goForward() flips to the queued ambient card & marks it shown!
+    await store.goForward();
+    assert.equal(store.getSnapshot().deck.cards[store.getSnapshot().deck.at]?.card?.ref, "ai:queued");
+    assert.ok(loadPersistedState(backing).shown["ai:queued"]);
+    store.destroy();
+  });
+
+  it("exerts continuous, subtle non-absolute like/dislike and decaying ambient-voice influence instead of fixed card blocks", () => {
+    const nowMs = Date.parse("2027-01-01T12:00:00.000Z");
+
+    // 1. Soft dislike multipliers (never 0) and smooth like recovery curve (never a binary cliff).
+    const baseCard = makeCard("pack:t/1", "What is your biggest travel regret from last year?", "light");
+    const similarCard = makeCard("pack:t/2", "What is your biggest travel regret from this year?", "light");
+    const otherCard = makeCard("pack:t/3", "What is your usual morning coffee order?", "light");
+    const disFeedback: Record<string, FeedbackRecord> = {
+      "pack:t/1": {
+        ref: "pack:t/1",
+        kind: "dislike",
+        at: new Date(nowMs).toISOString(),
+        signature: normalizeOpenerSignature(baseCard.topic.opener),
+        opener: baseCard.topic.opener,
+      },
+    };
+    assert.equal(dislikeWeightMultiplier(baseCard, disFeedback), DISLIKE_CARD_WEIGHT);
+    assert.equal(dislikeWeightMultiplier(similarCard, disFeedback), SIMILAR_DISLIKE_WEIGHT);
+    assert.equal(dislikeWeightMultiplier(otherCard, disFeedback), 1);
+
+    const likedCard = makeCard("pack:t/liked", "What tiny habit saved your week?", "light");
+    const likeFeedback: Record<string, FeedbackRecord> = {
+      "pack:t/liked": {
+        ref: "pack:t/liked",
+        kind: "like",
+        at: new Date(nowMs).toISOString(),
+        signature: normalizeOpenerSignature(likedCard.topic.opener),
+        opener: likedCard.topic.opener,
+      },
+    };
+    const cooldowns = {
+      "pack:t/liked": {
+        ref: "pack:t/liked",
+        likedAt: nowMs,
+        drawCountAtLike: 10,
+        opener: likedCard.topic.opener,
+      },
+    };
+    const w0 = likeWeightMultiplier(likedCard, likeFeedback, cooldowns, 10, nowMs);
+    const wHalf = likeWeightMultiplier(likedCard, likeFeedback, cooldowns, 14, nowMs);
+    const wDone = likeWeightMultiplier(likedCard, likeFeedback, cooldowns, 18, nowMs);
+    assert.equal(w0, LIKED_FRESH_WEIGHT);
+    assert.ok(wHalf > w0 && wHalf < wDone, `expected smooth midpoint, got ${wHalf}`);
+    assert.equal(wDone, LIKED_STEADY_WEIGHT);
+
+    // 2. Decaying ambient cues gently dampen seed cards whose literal keywords overlap
+    //    what the room was JUST discussing (0.78..1.0), encouraging lateral divergence!
+    const travelSeed = makeCard("pack:warm/trip", "What unexpected travel detour turned out great?", "light", "travel", "Travel");
+    const coffeeSeed = makeCard("pack:warm/coffee", "What is your usual coffee order?", "light", "warm", "Warm-ups");
+    const freshCues = [{ heard: "Spontaneous travel detour", at: new Date(nowMs - 60_000).toISOString() }];
+    const oldCues = [{ heard: "Spontaneous travel detour", at: new Date(nowMs - 90 * 60_000).toISOString() }];
+    const dampFresh = ambientCueDivergenceMultiplier(travelSeed, freshCues, nowMs);
+    const dampOld = ambientCueDivergenceMultiplier(travelSeed, oldCues, nowMs);
+    const dampUnrelated = ambientCueDivergenceMultiplier(coffeeSeed, freshCues, nowMs);
+    assert.ok(dampFresh >= 0.78 && dampFresh < 0.95, `fresh cue divergence damping=${dampFresh}`);
+    assert.ok(dampOld > dampFresh && dampOld < 1.0, `decayed cue damping=${dampOld}`);
+    assert.equal(dampUnrelated, 1);
+
+    // 3. Even when ALL seed cards were previously shown OR exhausted in `exclude` while
+    //    3 brand-new AI cards remain unseen, AI cards stay softly bounded (~20% after seed,
+    //    damped ~7% back-to-back after AI) and decay smoothly over time — NEVER a 100% AI block!
+    const seeds = Array.from({ length: 10 }, (_, i) =>
+      makeCard(`pack:s/${i}`, `Timeless table conversation seed question ${i}?`, "light")
+    );
+    const allSeedsShown: Record<string, string> = {};
+    for (let i = 0; i < seeds.length; i += 1) {
+      allSeedsShown[seeds[i]!.ref] = new Date(nowMs - (20 - i) * 60_000).toISOString();
+    }
+    const freshAi = [
+      makeCard("ai:v1", "Fresh subtle ambient prompt one?", "light", "ai-listen", "Vibe"),
+      makeCard("ai:v2", "Fresh subtle ambient prompt two?", "light", "ai-listen", "Vibe"),
+      makeCard("ai:v3", "Fresh subtle ambient prompt three?", "light", "ai-listen", "Vibe"),
+    ];
+    const freshMeta = {
+      "ai:v1": new Date(nowMs - 10_000).toISOString(),
+      "ai:v2": new Date(nowMs - 10_000).toISOString(),
+      "ai:v3": new Date(nowMs - 10_000).toISOString(),
+    };
+    const agedMeta = {
+      "ai:v1": new Date(nowMs - 90 * 60_000).toISOString(),
+      "ai:v2": new Date(nowMs - 90 * 60_000).toISOString(),
+      "ai:v3": new Date(nowMs - 90 * 60_000).toISOString(),
+    };
+    assert.ok(aiCardRecencyFactor("ai:v1", agedMeta, nowMs) < aiCardRecencyFactor("ai:v1", freshMeta, nowMs));
+
+    let freshAiAfterSeed = 0;
+    let freshAiAfterAi = 0;
+    let agedAiAfterSeed = 0;
+    let aiWhenSeedsExcluded = 0;
+    const allSeedRefs = seeds.map((s) => s.ref);
+    for (let seed = 0; seed < 1000; seed += 1) {
+      const r1 = selectNextLocalCard(seeds, {
+        currentRef: "pack:s/9",
+        feedback: {},
+        cooldowns: {},
+        shown: allSeedsShown,
+        persona: EMPTY_PERSONA,
+        drawCounter: 10,
+        nowMs,
+        aiBank: freshAi,
+        aiMeta: freshMeta,
+        seed,
+      });
+      if (r1.card?.ref.startsWith("ai:")) freshAiAfterSeed += 1;
+
+      const r2 = selectNextLocalCard(seeds, {
+        currentRef: "ai:v0",
+        feedback: {},
+        cooldowns: {},
+        shown: allSeedsShown,
+        persona: EMPTY_PERSONA,
+        drawCounter: 10,
+        nowMs,
+        aiBank: freshAi,
+        aiMeta: freshMeta,
+        seed,
+      });
+      if (r2.card?.ref.startsWith("ai:")) freshAiAfterAi += 1;
+
+      const r3 = selectNextLocalCard(seeds, {
+        currentRef: "pack:s/9",
+        feedback: {},
+        cooldowns: {},
+        shown: allSeedsShown,
+        persona: EMPTY_PERSONA,
+        drawCounter: 10,
+        nowMs,
+        aiBank: freshAi,
+        aiMeta: agedMeta,
+        seed,
+      });
+      if (r3.card?.ref.startsWith("ai:")) agedAiAfterSeed += 1;
+
+      // B-P1-2 / C-P1-1: When `exclude` exhausts all seed refs while 3 unseen AI cards remain,
+      // seeds wrap independently so AI share STILL stays ~20% (never 100% consecutive AI block!).
+      const r4 = selectNextLocalCard(seeds, {
+        exclude: allSeedRefs,
+        currentRef: "pack:s/9",
+        feedback: {},
+        cooldowns: {},
+        persona: EMPTY_PERSONA,
+        drawCounter: 10,
+        nowMs,
+        aiBank: freshAi,
+        aiMeta: freshMeta,
+        seed,
+      });
+      if (r4.card?.ref.startsWith("ai:")) aiWhenSeedsExcluded += 1;
+    }
+
+    // Subtle share (~20%, bounded well below 28%) — NOT 100%!
+    assert.ok(
+      freshAiAfterSeed >= 140 && freshAiAfterSeed <= 270,
+      `expected subtle fresh AI share ~200/1000, got ${freshAiAfterSeed}`
+    );
+    assert.ok(
+      aiWhenSeedsExcluded >= 140 && aiWhenSeedsExcluded <= 270,
+      `expected wrapped-seed AI share ~200/1000 (not 1000!), got ${aiWhenSeedsExcluded}`
+    );
+    // Back-to-back damping keeps consecutive AI streaks rare (~7%)!
+    assert.ok(
+      freshAiAfterAi < freshAiAfterSeed * 0.55,
+      `expected back-to-back AI damping (${freshAiAfterAi}) < 0.55 * (${freshAiAfterSeed})`
+    );
+    // Time decay reduces AI share smoothly over 90 minutes!
+    assert.ok(
+      agedAiAfterSeed < freshAiAfterSeed * 0.55,
+      `expected aged AI decay (${agedAiAfterSeed}) < 0.55 * (${freshAiAfterSeed})`
+    );
+
+    // 4. Statistical soft dislike & smooth like recovery through selectNextLocalCard (C-P1-2, C-P1-4 #5).
+    const statPool = [
+      makeCard("pack:st/plain", "What small routine anchors your mornings?", "light"),
+      makeCard("pack:st/dis", "What is your biggest travel regret from last year?", "light"),
+      makeCard("pack:st/sim", "What is your biggest travel regret from this year?", "light"),
+    ];
+    const statFb: Record<string, FeedbackRecord> = {
+      "pack:st/dis": {
+        ref: "pack:st/dis",
+        kind: "dislike",
+        at: new Date(nowMs).toISOString(),
+        signature: normalizeOpenerSignature(statPool[1]!.topic.opener),
+        opener: statPool[1]!.topic.opener,
+      },
+    };
+    const counts = { plain: 0, dis: 0, sim: 0 };
+    for (let seed = 0; seed < 1200; seed += 1) {
+      const r = selectNextLocalCard(statPool, {
+        feedback: statFb,
+        cooldowns: {},
+        persona: EMPTY_PERSONA,
+        drawCounter: 1,
+        nowMs,
+        seed,
+      });
+      if (r.card?.ref === "pack:st/plain") counts.plain += 1;
+      else if (r.card?.ref === "pack:st/dis") counts.dis += 1;
+      else if (r.card?.ref === "pack:st/sim") counts.sim += 1;
+    }
+    assert.ok(counts.dis > 50 && counts.dis < counts.sim, `soft exact dislike=${counts.dis}, sim=${counts.sim}`);
+    assert.ok(counts.sim < counts.plain, `soft sim=${counts.sim} < plain=${counts.plain}`);
+  });
+
+  it("Round 1 regressions: persona case-insensitive accumulation & Object.prototype safety (B-P1-5), goBack shown invariance (C-P1-4), userKey switch AI purge & pre-hydration isolation (B-P1-4), fresh pendingShown clientEventId without opener (B-P1-3/B-P2-4), interaction lock (A-P1-3), and storage migration", async () => {
+    const t0 = Date.parse("2027-01-01T12:00:00.000Z");
+
+    // 1. B-P1-5: Case-insensitive persona accumulation + tanh bounds + Object.prototype tag safety.
+    const mixedHistory: FeedbackRecord[] = [
+      ...Array.from({ length: 5 }, (_, i) => ({
+        ref: `pack:op/${i}`,
+        kind: "like" as const,
+        at: new Date(t0 - 1_000).toISOString(),
+        signature: `like op ${i}`,
+        opener: `Simple prompt ${i}?`,
+        sourceId: "opinions",
+        sourceTitle: "opinions",
+        depth: "light" as const,
+        tags: ["opinions"],
+      })),
+      {
+        ref: "pack:op/dis",
+        kind: "dislike" as const,
+        at: new Date(t0).toISOString(),
+        signature: "unpopular opinion test",
+        opener: "What is your most unpopular opinion?",
+        sourceId: "opinions",
+        sourceTitle: "Opinions",
+        depth: "light" as const,
+        tags: ["Opinions"],
+      },
+    ];
+    const persona = inferUserPersona(mixedHistory, [], new Date(t0).toISOString());
+    // 5 likes (+3.75 tag) vs 1 dislike (-1.05 cue - 0.7875 tag) stays strongly positive (never clobbered to negative!).
+    assert.ok((persona.styleScores?.["opinions"] ?? 0) > 1.0);
+    assert.ok((persona.themeScores?.["opinions"] ?? 0) > 3.0);
+
+    const protoCard = makeCard(
+      "pack:proto/1",
+      "What is your most unpopular opinion?",
+      "light",
+      "Opinions",
+      "Opinions",
+      ["constructor", "toString", "opinions"]
+    );
+    const protoScore = scoreCardForPersona(protoCard, persona);
+    assert.equal(Number.isFinite(protoScore), true);
+    assert.ok(protoScore >= MIN_PERSONA_WEIGHT && protoScore <= MAX_PERSONA_WEIGHT);
+
+    // Heavy saturation test (20 likes) still stays bounded <= MAX_PERSONA_WEIGHT (1.45).
+    const heavyHistory: FeedbackRecord[] = Array.from({ length: 20 }, (_, i) => ({
+      ref: `pack:h/${i}`,
+      kind: "like" as const,
+      at: new Date(t0).toISOString(),
+      signature: `heavy ${i}`,
+      opener: `Would you rather ${i}?`,
+      sourceId: "hypotheticals",
+      sourceTitle: "Hypotheticals",
+      depth: "light" as const,
+      tags: ["Hypotheticals"],
+    }));
+    const heavyPersona = inferUserPersona(heavyHistory, [], new Date(t0).toISOString());
+    const heavyScore = scoreCardForPersona(
+      makeCard("pack:h/new", "Would you rather fly?", "light", "hypotheticals", "Hypotheticals", ["Hypotheticals"]),
+      heavyPersona
+    );
+    assert.ok(heavyScore > 1.25 && heavyScore <= MAX_PERSONA_WEIGHT);
+
+    // 2. goBack() & revisiting history never mutate shown timestamps or pendingShown, and pendingShown omits opener & refreshes clientEventId (B-P1-3, B-P2-4, C-P1-4 #2).
+    const { backing: navBacking } = createFakeBackingStorage();
+    let fakeNow = t0;
+    const navCards = [
+      makeCard("pack:nav/1", "First navigation seed question?", "light"),
+      makeCard("pack:nav/2", "Second navigation seed question?", "light"),
+    ];
+    const navStore = createChatBookStore({
+      storage: navBacking,
+      initialOnline: false,
+      attachWindowEvents: false,
+      now: () => fakeNow,
+      getCatalog: async () => ({
+        cards: navCards,
+        marks: emptyMarks(),
+        generatedAt: new Date(fakeNow).toISOString(),
+      }),
+    });
+    navStore.setOnline(true);
+    await navStore.init();
+    navStore.setOnline(false);
+
+    const firstRef = navStore.getSnapshot().deck.cards[0]!.card!.ref;
+    const initialPersisted = loadPersistedState(navBacking);
+    const firstShownAt = initialPersisted.shown[firstRef];
+    const firstOp = initialPersisted.pendingShown.find((op) => op.ref === firstRef);
+    assert.ok(firstShownAt);
+    assert.ok(firstOp);
+    assert.equal(firstOp.opener, undefined, "pendingShown must omit unused opener to save keepalive budget");
+
+    fakeNow += 15_000;
+    await navStore.goForward();
+    fakeNow += 15_000;
+    navStore.goBack();
+    const afterBack = loadPersistedState(navBacking);
+    assert.equal(afterBack.shown[firstRef], firstShownAt);
+    assert.equal(
+      afterBack.pendingShown.find((op) => op.ref === firstRef)?.clientEventId,
+      firstOp.clientEventId
+    );
+    // Walking forward to already-visited index 1 also does not rewrite shown.
+    const secondRef = navStore.getSnapshot().deck.cards[1]!.card!.ref;
+    const secondShownAt = afterBack.shown[secondRef];
+    fakeNow += 15_000;
+    await navStore.goForward();
+    assert.equal(loadPersistedState(navBacking).shown[secondRef], secondShownAt);
+
+    // Wrapping back to firstRef on a new draw DOES refresh timestamp with a NEW clientEventId!
+    fakeNow += 15_000;
+    await navStore.goForward();
+    const afterWrap = loadPersistedState(navBacking);
+    const wrappedOp = afterWrap.pendingShown.find((op) => op.ref === firstRef);
+    assert.ok(wrappedOp);
+    assert.notEqual(wrappedOp.clientEventId, firstOp.clientEventId);
+    navStore.destroy();
+
+    // 3. B-P1-4: Shared-browser userKey switch purges User A's private ai:* from deck.cards,
+    //    wipes feedback/aiBank/outboxes, AND prevents pre-hydration User A pendingShown from syncing under User B!
+    const { backing: switchBacking } = createFakeBackingStorage();
+    const seedA = createEmptyPersistedState(new Date(t0).toISOString());
+    seedA.userKey = "aaaaaaaaaaaaaaaaaaaaaaaa";
+    seedA.catalog = [];
+    seedA.aiBank = [
+      makeCard("ai:private-a", "User A private overheard topic?", "light", "ai-listen", "Private chat"),
+    ];
+    seedA.aiMeta = { "ai:private-a": new Date(t0).toISOString() };
+    seedA.ambientCues = [{ heard: "Private dinner", at: new Date(t0).toISOString() }];
+    seedA.feedback["pack:u/1"] = {
+      ref: "pack:u/1",
+      kind: "like",
+      at: new Date(t0).toISOString(),
+      signature: "u1",
+      opener: "User A liked topic?",
+    };
+    seedA.pendingSync.push({
+      clientEventId: "a-fb-1",
+      ref: "pack:u/1",
+      kind: "like",
+      at: new Date(t0).toISOString(),
+      enqueuedAt: t0,
+    });
+    seedA.pendingShown.push({
+      clientEventId: "a-shown-1",
+      ref: "pack:u/old-a",
+      kind: "shown",
+      at: new Date(t0).toISOString(),
+      enqueuedAt: t0,
+    });
+    savePersistedState(switchBacking, seedA);
+
+    let resolveCatalogB!: (res: CatalogResponse) => void;
+    const syncedEventsSwitch: Array<{ ref: string; kind: string }> = [];
+    const switchStore = createChatBookStore({
+      storage: switchBacking,
+      initialOnline: true,
+      attachWindowEvents: false,
+      shownSyncDebounceMs: 10,
+      getCatalog: () =>
+        new Promise<CatalogResponse>((r) => {
+          resolveCatalogB = r;
+        }),
+      syncFeedback: async (events) => {
+        syncedEventsSwitch.push(...events.map((e) => ({ ref: e.ref, kind: e.kind })));
+        return { ok: true, applied: events.length, marks: emptyMarks() };
+      },
+    });
+    // Warm boot dealt User A's `ai:private-a` synchronously.
+    assert.equal(switchStore.getSnapshot().deck.cards[0]?.card?.ref, "ai:private-a");
+    const initBPromise = switchStore.init();
+    // Attempt flush BEFORE catalog verifies userKey: prior-session User A `pendingShown` must NOT be sent!
+    await switchStore.flushPendingSync();
+    assert.equal(
+      syncedEventsSwitch.some((e) => e.ref === "pack:u/old-a"),
+      false,
+      "User A prior-session pendingShown must not sync before userKey verification"
+    );
+
+    resolveCatalogB({
+      cards: [
+        makeCard("pack:u/1", "User B fresh seed one?", "light"),
+        makeCard("pack:u/2", "User B fresh seed two?", "light"),
+      ],
+      marks: emptyMarks(),
+      shown: { "pack:u/1": "2027-01-01T11:00:00.000Z" },
+      userKey: "bbbbbbbbbbbbbbbbbbbbbbbb",
+      generatedAt: new Date(t0).toISOString(),
+    });
+    await initBPromise;
+
+    const snapB = switchStore.getSnapshot();
+    assert.equal(
+      snapB.deck.cards.some((e) => e.card?.ref === "ai:private-a"),
+      false,
+      "User A private ai:* card must be purged from deck.cards on user switch"
+    );
+    const persistedB = loadPersistedState(switchBacking);
+    assert.equal(persistedB.userKey, "bbbbbbbbbbbbbbbbbbbbbbbb");
+    assert.equal(persistedB.aiBank.length, 0);
+    assert.deepEqual(persistedB.ambientCues, []);
+    assert.equal(persistedB.feedback["pack:u/1"], undefined);
+    assert.equal(persistedB.shown["ai:private-a"], undefined);
+    assert.equal(persistedB.pendingSync.length, 0);
+    switchStore.destroy();
+
+    // 4. A-P1-3: setInteractionLocked(true) preserves visible peekCard during applyHydratedCatalog until unlocked.
+    const { backing: lockBacking } = createFakeBackingStorage();
+    let resolveLockCat!: (res: CatalogResponse) => void;
+    const lockStore = createChatBookStore({
+      storage: lockBacking,
+      initialOnline: true,
+      attachWindowEvents: false,
+      coldStartGraceMs: 0,
+      getCatalog: () =>
+        new Promise<CatalogResponse>((r) => {
+          resolveLockCat = r;
+        }),
+    });
+    const lockInit = lockStore.init();
+    const peekBeforeHydrate = lockStore.getSnapshot().peekCard?.ref;
+    assert.ok(peekBeforeHydrate && isBundledFallbackRef(peekBeforeHydrate));
+
+    lockStore.setInteractionLocked(true);
+    resolveLockCat({
+      cards: [makeCard("pack:live/only", "Live hydrated server seed?", "light")],
+      marks: emptyMarks(),
+      generatedAt: new Date(t0).toISOString(),
+    });
+    await lockInit;
+    // While locked (e.g. mid-drag/fly-out), peekCard stays stable (no jump!).
+    assert.equal(lockStore.getSnapshot().peekCard?.ref, peekBeforeHydrate);
+    // Once unlocked (at rest, underlay hidden), stagedLead invalidates cleanly to the live catalog card!
+    lockStore.setInteractionLocked(false);
+    assert.equal(lockStore.getSnapshot().peekCard?.ref, "pack:live/only");
+    lockStore.destroy();
+
+    // 5. C-P1-4 #5: storage.ts migration & validation for aiMeta, ambientCues (CJK strip), shownOpeners (CJK strip), pendingShown (builtin strip), themeScores/styleScores, and invalid userKey rejection.
+    const { backing: migBacking } = createFakeBackingStorage();
+    migBacking.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        version: 2,
+        catalog: [],
+        aiBank: [],
+        aiMeta: { "ai:ok": "2027-01-01T12:00:00.000Z", "ai:bad": "not-a-date" },
+        ambientCues: [
+          { heard: "Coffee tasting", at: "2027-01-01T12:00:00.000Z" },
+          { heard: "周末去爬山", at: "2027-01-01T12:00:00.000Z" },
+        ],
+        shown: { "pack:a/1": "2027-01-01T12:00:00.000Z", "pack:bad": "bad" },
+        shownOpeners: {
+          "english opener": "2027-01-01T12:00:00.000Z",
+          "中文问题": "2027-01-01T12:00:00.000Z",
+        },
+        pendingShown: [
+          { clientEventId: "b1", ref: "builtin:warm/1", kind: "shown", at: "2027-01-01T12:00:00.000Z", enqueuedAt: t0 },
+          { clientEventId: "p1", ref: "pack:a/1", kind: "shown", at: "2027-01-01T12:00:00.000Z", enqueuedAt: t0 },
+        ],
+        userKey: "INVALID-NOT-HEX!!",
+        persona: {
+          totalLikes: 2,
+          totalDislikes: 0,
+          depthScores: { light: 2, medium: 0, deep: 0 },
+          themeScores: { opinions: 1.5, bad: "nan" },
+          styleScores: { playful: 1.2 },
+          preferredDepths: ["light"],
+          preferredThemes: [],
+          avoidedThemes: [],
+          styleTags: [],
+          summary: null,
+          updatedAt: "2027-01-01T12:00:00.000Z",
+        },
+        feedback: {},
+        feedbackHistory: [],
+        likedCooldowns: {},
+        pendingSync: [],
+        drawCounter: 3,
+        lastTone: null,
+        updatedAt: "2027-01-01T12:00:00.000Z",
+      })
+    );
+    const loadedMig = loadPersistedState(migBacking);
+    assert.deepEqual(loadedMig.aiMeta, { "ai:ok": "2027-01-01T12:00:00.000Z" });
+    assert.deepEqual(loadedMig.ambientCues, [{ heard: "Coffee tasting", at: "2027-01-01T12:00:00.000Z" }]);
+    assert.deepEqual(loadedMig.shown, { "pack:a/1": "2027-01-01T12:00:00.000Z" });
+    assert.deepEqual(loadedMig.shownOpeners, { "english opener": "2027-01-01T12:00:00.000Z" });
+    assert.equal(loadedMig.pendingShown.length, 1);
+    assert.equal(loadedMig.pendingShown[0]?.ref, "pack:a/1");
+    assert.equal(loadedMig.userKey, undefined);
+    assert.deepEqual(loadedMig.persona.themeScores, { opinions: 1.5 });
+    assert.deepEqual(loadedMig.persona.styleScores, { playful: 1.2 });
   });
 });

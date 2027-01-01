@@ -12,6 +12,7 @@ export type {
   FeedbackSyncEvent,
   MarkActionKind,
   Marks,
+  SyncEventKind,
 } from "../../../src/core/marks";
 export type { CatalogResponse, PickView } from "../../../src/modules/pick/types";
 export type { Tone } from "../../../src/modules/pick/pick";

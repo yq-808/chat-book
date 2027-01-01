@@ -407,7 +407,13 @@ function isCatalogResponse(value: unknown): value is CatalogResponse {
 
 function isSyncFeedbackResponse(
   value: unknown
-): value is { ok: boolean; applied: number; marks: Marks } {
+): value is {
+  ok: boolean;
+  applied: number;
+  marks: Marks;
+  shown?: Record<string, string>;
+  userKey?: string;
+} {
   if (value === null || typeof value !== "object") return false;
   return typeof (value as { ok?: unknown }).ok === "boolean";
 }
@@ -516,7 +522,13 @@ export async function setMark(
 export async function syncFeedback(
   events: FeedbackSyncEvent[],
   options?: AbortSignal | ApiRequestOptions
-): Promise<{ ok: boolean; applied: number; marks: Marks }> {
+): Promise<{
+  ok: boolean;
+  applied: number;
+  marks: Marks;
+  shown?: Record<string, string>;
+  userKey?: string;
+}> {
   const {
     signal,
     timeoutMs = DEFAULT_API_TIMEOUTS.syncFeedback,
