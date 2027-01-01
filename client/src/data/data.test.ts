@@ -781,4 +781,118 @@ describe("store.ts — offline-first snapshot store, race safety, cooldown hydra
 
     store.destroy();
   });
+
+  it("setFeedback records like/dislike idempotently without toggling off or duplicating cooldowns/pendingSync on repeat swipes", async () => {
+    const { backing } = createFakeBackingStorage();
+    const cards = [
+      makeCard("pack:idem/1", "What small habit unexpectedly improved your week?", "light", "idem", "Idem"),
+      makeCard("pack:idem/2", "What opinion have you softened in the last year?", "medium", "idem", "Idem"),
+      makeCard("pack:idem/3", "What place felt different the second time you visited?", "light", "idem", "Idem"),
+    ];
+    const syncedEvents: Array<{ ref: string; kind: string }> = [];
+    let fakeNow = Date.parse("2026-12-01T12:00:00.000Z");
+
+    const store = createChatBookStore({
+      storage: backing,
+      initialOnline: false,
+      attachWindowEvents: false,
+      now: () => fakeNow,
+      getCatalog: async () => ({
+        cards,
+        marks: { liked: {}, disliked: {}, feedback: [] },
+        generatedAt: "2026-12-01T12:00:00.000Z",
+      }),
+      syncFeedback: async (events) => {
+        syncedEvents.push(...events.map((e) => ({ ref: e.ref, kind: e.kind })));
+        return {
+          ok: true,
+          applied: events.length,
+          marks: { liked: {}, disliked: {}, feedback: [] },
+        };
+      },
+    });
+
+    // Hydrate online first, then switch offline so pendingSync captures queued ops deterministically.
+    store.setOnline(true);
+    await store.init();
+    store.setOnline(false);
+
+    const snap0 = store.getSnapshot();
+    const first = snap0.deck.cards[snap0.deck.at]?.card;
+    assert.ok(first);
+
+    // First right-swipe (Like) records like, sets cooldown, and queues 1 sync op.
+    const r1 = store.setFeedback(first, "like");
+    assert.equal(r1.nextKind, "like");
+    const afterR1 = store.getSnapshot();
+    assert.equal(afterR1.deck.cards[afterR1.deck.at]?.card?.liked, true);
+    assert.equal(afterR1.pendingSyncCount, 1);
+
+    const afterFirstLike = loadPersistedState(backing);
+    const firstCooldown = afterFirstLike.likedCooldowns[first.ref];
+    const firstHistoryAt = afterFirstLike.feedbackHistory.find(
+      (entry) => entry.ref === first.ref
+    )?.at;
+    assert.ok(firstCooldown);
+    assert.ok(firstHistoryAt);
+
+    // Advance time & draw counter, return via Back, and repeat right-swipe:
+    // must keep liked=true WITHOUT resetting cooldown, bumping feedbackHistory timestamp, or adding pendingSync ops!
+    fakeNow += 60_000;
+    await store.goForward();
+    store.goBack();
+
+    const r2 = store.setFeedback(first, "like");
+    assert.equal(r2.nextKind, "like");
+    const afterR2 = store.getSnapshot();
+    assert.equal(afterR2.deck.cards[afterR2.deck.at]?.card?.liked, true);
+    assert.equal(afterR2.pendingSyncCount, 1);
+
+    const r3 = store.submitFeedback(first, "like", { idempotent: true });
+    assert.equal(r3.nextKind, "like");
+
+    const afterLike = loadPersistedState(backing);
+    assert.equal(afterLike.feedback[first.ref]?.kind, "like");
+    assert.equal(afterLike.likedCooldowns[first.ref]?.likedAt, firstCooldown.likedAt);
+    assert.equal(
+      afterLike.likedCooldowns[first.ref]?.drawCountAtLike,
+      firstCooldown.drawCountAtLike
+    );
+    assert.equal(
+      afterLike.feedbackHistory.find((entry) => entry.ref === first.ref)?.at,
+      firstHistoryAt
+    );
+    assert.equal(afterLike.pendingSync.length, 1);
+
+    // Left-swipe (Dislike) overrides like, clears cooldown, suppresses opener, and queues 1 dislike op.
+    fakeNow += 30_000;
+    const r4 = store.setFeedback(first, "dislike");
+    assert.equal(r4.nextKind, "dislike");
+    assert.equal(store.getSnapshot().pendingSyncCount, 2);
+
+    fakeNow += 30_000;
+    const r5 = store.setFeedback(first, "dislike");
+    assert.equal(r5.nextKind, "dislike");
+    // Repeat dislike also short-circuits cleanly without adding a 3rd pendingSync op!
+    assert.equal(store.getSnapshot().pendingSyncCount, 2);
+
+    const afterDislike = loadPersistedState(backing);
+    assert.equal(afterDislike.feedback[first.ref]?.kind, "dislike");
+    assert.equal(afterDislike.likedCooldowns[first.ref], undefined);
+    assert.equal(afterDislike.pendingSync.length, 2);
+    assert.ok(
+      afterDislike.pendingSync.some((op) => op.ref === first.ref && op.kind === "dislike")
+    );
+    assert.ok(store.getAiContext().dislikedOpeners.includes(first.topic.opener));
+
+    // Reconnecting flushes queued ops cleanly.
+    store.setOnline(true);
+    await store.flushPendingSync();
+    assert.equal(store.getSnapshot().pendingSyncCount, 0);
+    assert.equal(syncedEvents.length, 2);
+    assert.equal(syncedEvents[0]?.kind, "like");
+    assert.equal(syncedEvents[1]?.kind, "dislike");
+
+    store.destroy();
+  });
 });

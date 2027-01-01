@@ -377,7 +377,13 @@ test("1. serves /sw.js & / with no-cache headers, runs offline Data Layer (Fun/R
     window.dispatchEvent(new Event("offline"));
   });
   await expect(page.locator(".pick-count")).toContainText("6 to choose from · Offline");
+  await expect(page.locator(".swipe-hint")).toBeVisible();
   await expect(page.locator(".err")).toHaveCount(0);
+  const preMoveOver = await overflow(page);
+  expect(preMoveOver.x).toBeLessThanOrEqual(1);
+  if (isMobile) {
+    expect(preMoveOver.y).toBeLessThanOrEqual(1);
+  }
 
   try {
     // Offline forward/back navigation & Fun/Real toggles
@@ -395,9 +401,9 @@ test("1. serves /sw.js & / with no-cache headers, runs offline Data Layer (Fun/R
     await page.getByRole("button", { name: "Real", exact: true }).click();
     await expect(page.locator(".pick-count")).toContainText("6 to choose from · Offline");
 
-    // Offline 👎 on active card -> advances immediately and never resurfaces across draws
+    // Offline 👎 (Pass) on active card -> flies left, advances immediately, and never resurfaces across draws
     const dislikedOpener = (await page.locator(".topic .opener").innerText()).trim();
-    await page.locator(".topic .dislike-btn").click();
+    await page.getByRole("button", { name: "Pass on this topic", exact: true }).click();
     await expect(page.locator(".topic .opener")).not.toHaveText(dislikedOpener);
     await expect(page.locator(".pick-count")).toContainText("5 to choose from · Offline");
 
@@ -409,13 +415,20 @@ test("1. serves /sw.js & / with no-cache headers, runs offline Data Layer (Fun/R
     }
     expect((await page.locator(".topic .opener").innerText()).trim()).not.toBe(dislikedOpener);
 
-    // Offline 👍 on active card -> pauses on cooldown & reveals `.persona-bar`
+    // Offline 👍 (Like) on active card -> flies right, advances, pauses on cooldown & reveals `.persona-bar`
     const likedOpener = (await page.locator(".topic .opener").innerText()).trim();
-    await page.locator(".topic .like-btn").click();
-    await expect(page.locator(".topic .like-btn")).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Like this topic", exact: true }).click();
+    await expect(page.locator(".topic .opener")).not.toHaveText(likedOpener);
     await expect(page.locator(".persona-bar")).toBeVisible();
     await expect(page.locator(".persona-bar")).toContainText("Style:");
 
+    // Tapping Back (`Previous topic`) shows the liked card's preserved liked state, then step forward again.
+    await page.getByRole("button", { name: "Previous topic", exact: true }).click();
+    await expect(page.locator(".topic .opener")).toHaveText(likedOpener);
+    await expect(
+      page.getByRole("button", { name: "Like this topic", exact: true })
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".topic .status-pill.liked")).toBeVisible();
     await page.keyboard.press("ArrowDown");
     await expect(page.locator(".topic .opener")).not.toHaveText(likedOpener);
 
@@ -425,6 +438,7 @@ test("1. serves /sw.js & / with no-cache headers, runs offline Data Layer (Fun/R
       .getByRole("button", { name: "Reset style profile" })
       .boundingBox();
     expect(resetBox).not.toBeNull();
+    expect(resetBox!.width).toBeGreaterThanOrEqual(44);
     expect(resetBox!.height).toBeGreaterThanOrEqual(44);
 
     const over = await overflow(page);
@@ -432,7 +446,13 @@ test("1. serves /sw.js & / with no-cache headers, runs offline Data Layer (Fun/R
     if (isMobile) {
       expect(over.y).toBeLessThanOrEqual(1);
       const height = await page.evaluate(() => window.innerHeight);
-      for (const name of ["Fun", "Real"]) {
+      for (const name of [
+        "Previous topic",
+        "Pass on this topic",
+        "Like this topic",
+        "Fun",
+        "Real",
+      ]) {
         const box = await page.getByRole("button", { name, exact: true }).boundingBox();
         expect(box!.height).toBeGreaterThanOrEqual(44);
         expect(box!.y).toBeGreaterThan(height / 2);
@@ -512,16 +532,15 @@ test("2. forwards userPersona (incl. styleTags/avoidedStyles), dislikedOpeners, 
   await catalogReady;
   await expect(page.locator(".topic .opener")).toContainText("FIXTURE");
 
-  // 1) Like first card (enters cooldownOpeners)
+  // 1) Like first card (flies right, enters cooldownOpeners, and advances to next card)
   const likedOpener = (await page.locator(".topic .opener").innerText()).trim();
-  await page.locator(".topic .like-btn").click();
-  await expect(page.locator(".topic .like-btn")).toHaveAttribute("aria-pressed", "true");
-  await page.keyboard.press("ArrowDown");
+  await page.getByRole("button", { name: "Like this topic", exact: true }).click();
   await expect(page.locator(".topic .opener")).not.toHaveText(likedOpener);
 
-  // 2) Dislike second card (enters dislikedOpeners and reaches >=2 feedback for userPersona)
+  // 2) Dislike second card (flies left, enters dislikedOpeners, and reaches >=2 feedback for userPersona)
   const dislikedOpener = (await page.locator(".topic .opener").innerText()).trim();
-  await page.locator(".topic .dislike-btn").click();
+  await page.getByRole("button", { name: "Pass on this topic", exact: true }).click();
+  await expect(page.locator(".topic .opener")).not.toHaveText(dislikedOpener);
   await expect(page.locator(".persona-bar")).toBeVisible();
 
   // 3) Start speech so ambient controller sends `/api/listen/suggest`
@@ -628,26 +647,28 @@ test.describe("3. real Service Worker app-shell offline page.reload()", () => {
       await page.keyboard.press("ArrowDown");
       await expect(page.locator(".topic .opener")).not.toHaveText(firstOffline);
 
-      // Find an unliked card (safe even if pick.spec.ts liked one card earlier)
+      const likeBtn = page.getByRole("button", { name: "Like this topic", exact: true });
       for (let step = 0; step < 6; step += 1) {
-        if ((await page.locator(".topic .like-btn").getAttribute("aria-pressed")) === "false") {
+        if ((await likeBtn.getAttribute("aria-pressed")) === "false") {
           break;
         }
         await page.keyboard.press("ArrowDown");
         await page.waitForTimeout(40);
       }
-      await page.locator(".topic .like-btn").click();
-      await expect(page.locator(".topic .like-btn")).toHaveAttribute("aria-pressed", "true");
+      const firstLikedOpener = await page.locator(".topic .opener").innerText();
+      await likeBtn.click();
+      await expect(page.locator(".topic .opener")).not.toHaveText(firstLikedOpener);
 
-      await page.keyboard.press("ArrowDown");
       for (let step = 0; step < 6; step += 1) {
-        if ((await page.locator(".topic .like-btn").getAttribute("aria-pressed")) === "false") {
+        if ((await likeBtn.getAttribute("aria-pressed")) === "false") {
           break;
         }
         await page.keyboard.press("ArrowDown");
         await page.waitForTimeout(40);
       }
-      await page.locator(".topic .like-btn").click();
+      const secondLikedOpener = await page.locator(".topic .opener").innerText();
+      await likeBtn.click();
+      await expect(page.locator(".topic .opener")).not.toHaveText(secondLikedOpener);
       await expect(page.locator(".persona-bar")).toBeVisible();
 
       // Second real offline reload -> `.persona-bar` and `Offline` indicator persist!

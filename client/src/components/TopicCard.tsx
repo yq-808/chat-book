@@ -1,59 +1,55 @@
 /**
- * One topic, rendered.
+ * One topic, rendered as a clean, calm, tactile paper card.
  *
- * Pure Presentation Layer component: never calls `api.ts` or `fetch` directly.
- * Both `👍` and `👎` buttons delegate synchronously to `onFeedback` on the
- * Data Layer store, and work identically on notebook cards and ambient AI cards.
+ * Pure Presentation Layer component: never calls `api.ts` or `fetch` directly,
+ * and contains zero cramped interactive controls. Drag-feedback stamp overlays
+ * (`👍 Like` / `👎 Pass`) are driven via CSS custom properties (`--like-alpha`,
+ * `--pass-alpha`) from `Pick.tsx` at 60fps with zero React re-renders.
  */
 
-import type { FeedbackKind } from "../data/types";
 import type { TopicCard as Card } from "../lib/types";
 import "./TopicCard.css";
 
 interface Props {
   card: Card;
-  onFeedback: (card: Card, kind: FeedbackKind) => void;
 }
 
-export default function TopicCard({ card, onFeedback }: Props) {
+export default function TopicCard({ card }: Props) {
   const liked = Boolean(card.liked);
   const disliked = Boolean(card.disliked);
   const isAiCard = card.sourceId === "ai-listen" || card.ref.startsWith("ai:");
 
   return (
-    <article className={`topic${isAiCard ? " from-ai" : ""}`} key={card.ref}>
+    <article
+      className={`topic${isAiCard ? " from-ai" : ""}${liked ? " is-liked" : ""}${disliked ? " is-disliked" : ""}`}
+      key={card.ref}
+    >
+      <div className="swipe-stamp like" aria-hidden="true">
+        👍 Like
+      </div>
+      <div className="swipe-stamp pass" aria-hidden="true">
+        👎 Pass
+      </div>
+
       <div className="from">
         <span className="emoji" aria-hidden="true">
           {card.sourceEmoji ?? "📓"}
         </span>
         <span className="source">{card.sourceTitle}</span>
-        <span className="end">
-          {isAiCard ? (
-            <span className="ai-tag" aria-label="Suggested from your conversation">
-              {card.topic.note ?? "AI"}
-            </span>
-          ) : null}
-          <button
-            type="button"
-            className={`like-btn${liked ? " on" : ""}`}
-            aria-pressed={liked}
-            aria-label={liked ? "Remove like" : "Like this topic"}
-            title={liked ? "Liked — comes up more often" : "Like this topic"}
-            onClick={() => onFeedback(card, "like")}
-          >
-            👍
-          </button>
-          <button
-            type="button"
-            className={`dislike-btn${disliked ? " on" : ""}`}
-            aria-pressed={disliked}
-            aria-label={disliked ? "Undo dislike" : "See fewer like this"}
-            title={disliked ? "Disliked — tap to undo" : "See fewer like this"}
-            onClick={() => onFeedback(card, "dislike")}
-          >
-            👎
-          </button>
-        </span>
+        {liked || disliked || isAiCard ? (
+          <span className="end">
+            {liked ? (
+              <span className="status-pill liked">Liked</span>
+            ) : disliked ? (
+              <span className="status-pill passed">Passed</span>
+            ) : null}
+            {isAiCard ? (
+              <span className="ai-tag" aria-label="Suggested from your conversation">
+                ✨ {card.topic.note ?? "Live"}
+              </span>
+            ) : null}
+          </span>
+        ) : null}
       </div>
 
       <p className="opener">{card.topic.opener}</p>

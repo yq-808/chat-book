@@ -322,6 +322,8 @@ test("(a) auto-starts continuous ambient listening, runs >=2 cycles, preserves h
 
   const initialFixture = await page.locator(".topic .opener").innerText();
   await expect(page.locator(".strip button")).toHaveCount(2);
+  await expect(page.locator(".card-actions button")).toHaveCount(3);
+  await expect(page.locator(".topic button")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /listen|record|stop/i })).toHaveCount(0);
 
   const countAtReady = calls.length;
@@ -334,7 +336,7 @@ test("(a) auto-starts continuous ambient listening, runs >=2 cycles, preserves h
   expect(calls[1]?.body.previousHeard).toBe("heard cycle 1");
 
   await expect(page.locator(".topic .opener")).toContainText("AI cycle");
-  await expect(page.locator(".pick-count")).toHaveText("From your chat · swipe up for next idea");
+  await expect(page.locator(".pick-count")).toHaveText("From your chat · swipe right or left");
 
   // Walk queued AI ideas forward, and walk back to recover the original fixture card.
   const currentAi = await page.locator(".topic .opener").innerText();

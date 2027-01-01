@@ -9,46 +9,36 @@
  * this app is opened one-handed, at arm's length, in bad light, during a pause
  * in a conversation you are trying to rescue. A laptop is where you write the
  * packs, not where you use them.
- *
- * Two consequences run through everything below:
- *   - What you tap sits at the BOTTOM, in the thumb's arc, not at the top.
- *   - Type for reading aloud is large and serif; chrome is small and sans.
- *
- * ## Why it looks like paper
- *
- * The alternative — a flat card in a product sans — reads as a feed, and a feed
- * is a thing you scroll rather than a thing you take one item from. A warm
- * stock, a margin rule and a serif say "notebook", and a notebook is an object
- * you consult. That is the behaviour the app wants. The ruled lines that used to
- * run behind the opener are gone: they were the one part of the metaphor that
- * cost the sentence something, and the sentence is the product.
  */
 
 :root {
   color-scheme: light dark;
 
   /* Paper & ink */
-  --bg: #f3ece1;
-  --paper: #fffdf7;
-  --paper-2: #f7f1e6;
-  --rule: #dfd6c6;
+  --bg: #f4eee4;
+  --paper: #fffdf8;
+  --paper-2: #f8f2e8;
+  --rule: #e1d8c8;
   --rule-strong: #c9bda8;
   --ink: #24211b;
   --ink-soft: #6a6255;
-  --ink-faint: #9a9183;
+  --ink-faint: #71685b;
 
-  /* Accents: a fountain-pen blue and the red margin line of a school exercise
-     book. The red is used for the rule and for warnings only — never for a
-     control, so its one appearance always means the same thing. */
+  /* Accents & warm tactile feedback stamps */
   --accent: #2f5d8c;
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
   --margin-red: #d0604f;
+  --like: #2d7a53;
+  --like-soft: color-mix(in srgb, var(--like) 13%, transparent);
+  --pass: #b34934;
+  --pass-soft: color-mix(in srgb, var(--pass) 13%, transparent);
 
   --shadow-sm: 0 1px 2px rgba(60, 48, 30, 0.06);
   --shadow: 0 1px 2px rgba(60, 48, 30, 0.05), 0 8px 24px rgba(60, 48, 30, 0.07);
+  --shadow-card: 0 2px 6px rgba(60, 48, 30, 0.05), 0 14px 32px rgba(60, 48, 30, 0.08);
 
   --radius-sm: 8px;
-  --radius: 12px;
+  --radius: 20px;
 
   --s1: 4px;
   --s2: 8px;
@@ -59,9 +49,6 @@
   --s7: 32px;
 
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
-  /* What the openers are set in. A transitional serif reads as something
-     written down rather than something generated, which is the entire visual
-     argument the app is making. */
   --font-read: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua",
     Georgia, serif;
 }
@@ -75,12 +62,17 @@
     --rule-strong: #46413a;
     --ink: #ece7db;
     --ink-soft: #a49b8a;
-    --ink-faint: #756d5f;
+    --ink-faint: #908777;
     --accent: #7aa9d8;
     --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
     --margin-red: #e0796a;
+    --like: #6ec495;
+    --like-soft: color-mix(in srgb, var(--like) 18%, transparent);
+    --pass: #e68670;
+    --pass-soft: color-mix(in srgb, var(--pass) 18%, transparent);
     --shadow-sm: none;
     --shadow: none;
+    --shadow-card: 0 10px 28px rgba(0, 0, 0, 0.34);
   }
 }
 
@@ -90,16 +82,13 @@
 
 body {
   margin: 0;
-  /* Nothing is fixed to the bottom of the screen any more, so the only thing
-     owed to the bottom edge is the phone's home indicator. */
-  padding: var(--s5) var(--s4) calc(var(--s5) + env(safe-area-inset-bottom));
+  padding: 14px var(--s4) calc(14px + env(safe-area-inset-bottom));
   background: var(--bg);
   color: var(--ink);
   font: 15px/1.55 var(--font);
+  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
-  /* A tap on a card must not select the sentence in it — this app is tapped
-     rapidly and a blue selection halo over the opener is the result otherwise. */
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -114,7 +103,7 @@ header {
   align-items: baseline;
   justify-content: space-between;
   gap: var(--s3);
-  margin-bottom: var(--s5);
+  margin-bottom: var(--s4);
 }
 h1 {
   font-family: var(--font-read);
@@ -131,11 +120,7 @@ h1 {
 
 /* Buttons ------------------------------------------------------------------
  *
- * 44px minimum on anything tappable. That is Apple's number and it is not
- * negotiable here: the app is used while looking at a person rather than at the
- * screen, so a tap that misses costs more attention than the whole interaction
- * was worth. The two marks on the card are the documented exceptions — see
- * `TopicCard.css`. */
+ * 44px minimum on every tappable control on the page. */
 button {
   font: inherit;
   font-size: 14px;
@@ -158,7 +143,7 @@ button:active:not(:disabled) {
   transform: scale(0.98);
 }
 button:disabled {
-  opacity: 0.45;
+  opacity: 0.42;
   cursor: default;
 }
 button.ghost {
@@ -176,6 +161,7 @@ button.ghost {
 .chip {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   font-size: 12px;
   font-weight: 560;
@@ -192,14 +178,12 @@ button.ghost {
   color: var(--accent);
 }
 
-/* The row the two tone buttons sit in. Scrolls inside itself so it can never
-   push the PAGE sideways. */
+/* The row the two tone buttons sit in. */
 .strip {
   display: flex;
   gap: var(--s2);
   overflow-x: auto;
   scrollbar-width: none;
-  /* Bleed to the screen edges so the strip reads as continuing past them. */
   margin: 0 calc(var(--s4) * -1) var(--s4);
   padding: 2px var(--s4);
 }
@@ -219,8 +203,8 @@ button.ghost {
   color: var(--ink-soft);
   font-size: 14px;
   text-align: center;
-  padding: var(--s7) var(--s4);
-  line-height: 1.75;
+  padding: var(--s6) var(--s4);
+  line-height: 1.7;
 }
 .empty code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -233,13 +217,10 @@ button.ghost {
 .err {
   color: var(--margin-red);
   font-size: 13px;
-  padding: var(--s3) 0;
+  padding: var(--s2) 0;
 }
 
-/* Desktop -----------------------------------------------------------------
- *
- * Everything above is the phone. This is the concession to a laptop, and it is
- * deliberately small: more air and a slightly wider column. */
+/* Desktop ----------------------------------------------------------------- */
 @media (min-width: 720px) {
   body {
     padding: var(--s7) var(--s6);

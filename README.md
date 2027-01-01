@@ -4,28 +4,33 @@ Something to say when the table goes quiet.
 
 Open it and it has already dealt you a card: not a subject like "travel", but a
 sentence you can read out to a group, with two follow-ups underneath for when
-the first answer runs dry. Swipe up for the next one, down for the one before —
-the card follows your thumb and goes when you let it go.
+the first answer runs dry. Swipe **right** to like (`👍`) and deal the next one,
+or **left** to pass (`👎`) and deal the next one — the card tilts with your
+thumb and flies when you let it go.
 
 ```
-🛟 RESCUE                                  👍  👎
+┌──────────────────────────────────────────┐
+│ 🛟 RESCUE                                │
+│                                          │
+│ Anything from this week that's still     │
+│ on your mind?                            │
+│                                          │
+│ → Is it the good kind or the other kind? │
+│ → Does it usually stay this long?        │
+└──────────────────────────────────────────┘
+         ← pass · swipe · like →
 
-Anything from this week that's still
-on your mind?
-
-→ Is it the good kind or the other kind?
-→ Does it usually stay this long?
-
-
-   swipe up for the next one · down to go back
-
+           ( ↩ )   ( 👎 )   ( 👍 )
              ( Fun )   ( Real )
 ```
 
-A card and one bottom strip, and that is the whole app. One screen: no tabs, no
-Back and Next, no menu, nowhere else to go — you swipe, the way you already
-swipe everything else. Fun draws the light ones and Real draws the rest, so
-between them they are still the whole notebook.
+One calm card deck and thumb-arc controls at the bottom, and that is the whole
+app. One screen: no tabs, no menu, no cramped buttons inside the card, nowhere
+else to go — swipe right or left (with a 24px screen-edge guard on `.pick-card`
+and `touch-action: pan-y` so iOS Safari's edge Back/Forward swipe stays
+untouched), or tap Back (`↩`), Pass (`👎`), and Like (`👍`) right under your
+thumb. Fun draws the light ones and Real draws the rest, so between them they
+are still the whole notebook.
 
 When `GEMINI_API_KEY` is configured, Chat Book listens continuously in the
 background with no Listen or Record button. Silent windows are skipped locally,
@@ -36,7 +41,8 @@ treated as a conversational clue rather than a rigid fence, balancing 1–2
 context-grounded bridges with 1–2 divergent, serendipitous pivots guided by
 your style preferences.
 
-On a laptop the arrow keys do what the swipe does.
+On a laptop you can drag cards with a mouse or use the keyboard (`→` like &
+next, `←` pass & next, `↑` or `Backspace` back, `↓` or `Space` neutral next).
 
 ## Asked once, of nobody in particular
 
@@ -62,14 +68,17 @@ way?*) rather than pressing whoever spoke or naming who is up next.
 Memory lane, Hypotheticals, Deep cuts, Opinions, Work. Eight of them, seventy-odd
 topics, seeded by `pnpm seed`.
 
-**👍 / 👎 feedback & style persona** live on every card (notebook and AI alike).
-Tapping `👎` moves smoothly past a topic and suppresses both that card and
-closely phrased variants from resurfacing. Tapping `👍` pauses the card briefly
-on a resurfacing cooldown so it does not repeat right away, then brings it back
-more often later. Once you have tapped two or more marks, Chat Book infers an
-understated single-line style profile (`Style: …` with a one-tap `Reset`) that
-guides both offline draws (while preserving a serendipitous exploration floor so
-fresh themes always stay discoverable) and online AI suggestions.
+**👍 / 👎 feedback & style persona** work across every card (notebook and AI
+alike). Swiping left or tapping `👎` flies past a topic and suppresses both
+that card and closely phrased variants from resurfacing. Swiping right or
+tapping `👍` likes the card idempotently (going Back and swiping right again
+keeps it liked), pauses it briefly on a resurfacing cooldown so it does not
+repeat right away, and brings it back more often later; stepping Back (`↩`) shows
+a quiet read-only `Liked` or `Passed` pill on the card. Once you have recorded
+two or more marks, Chat Book infers an understated single-line style profile
+(`Style: …` with a one-tap `Reset`) that guides both offline draws (while
+preserving a serendipitous exploration floor so fresh themes always stay
+discoverable) and online AI suggestions.
 
 **Offline-first Data Layer & app-shell cache.** After your first visit, a
 Service Worker (`/sw.js`) caches the app shell and `client/src/data/` persists
@@ -162,6 +171,18 @@ pnpm deploy -- --content-only  # just the content
 `--content` goes through `pnpm push`, not `gcloud storage cp`, so every file is
 parsed before it is uploaded — a stray trailing comma reaching the bucket shows
 up as a pack that is simply not there, discovered from a phone, in a pub.
+
+For projects without Cloud Build or a separate GCS bucket, `scripts/deploy-iap.sh`
+builds a slim `linux/amd64` container locally (compiled `dist/`, `web/dist/`,
+freshly seeded starter packs, and `minimist`), pushes it to Artifact Registry,
+and deploys straight to Cloud Run behind native `--iap` (configured via
+environment variables or a gitignored `scripts/deploy-iap.env`):
+
+```bash
+IMAGE=us-central1-docker.pkg.dev/YOUR_PROJECT/apps/chat-book:latest \
+RUNTIME_SA=chat-book@YOUR_PROJECT.iam.gserviceaccount.com \
+  bash scripts/deploy-iap.sh
+```
 
 ### The one step that is not in this script
 

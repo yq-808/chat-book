@@ -76,6 +76,10 @@ export interface DataSnapshot {
   catalogSize: number;
 }
 
+export interface SubmitFeedbackOptions {
+  idempotent?: boolean;
+}
+
 export interface SubmitFeedbackResult {
   nextKind: FeedbackKind | null;
   shouldAdvance: boolean;
@@ -115,8 +119,13 @@ export interface ChatBookStore {
   goForward(): Promise<void>;
   goBack(): void;
   drawNext(toneOverride?: Tone | null): Promise<void>;
-  setTone(next: Tone | null): Promise<void>;
-  submitFeedback(card: TopicCard, kind: FeedbackKind): SubmitFeedbackResult;
+  setTone(nextTone: Tone | null): Promise<void>;
+  submitFeedback(
+    card: TopicCard,
+    kind: FeedbackKind,
+    opts?: SubmitFeedbackOptions
+  ): SubmitFeedbackResult;
+  setFeedback(card: TopicCard, kind: FeedbackKind): SubmitFeedbackResult;
   resetPersona(): void;
   ingestAmbientSuggestions(
     result: ListenSuggestResponse,

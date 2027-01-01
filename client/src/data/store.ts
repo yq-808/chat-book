@@ -49,6 +49,7 @@ import type {
   IngestAmbientOptions,
   PendingFeedbackOp,
   StorageLike,
+  SubmitFeedbackOptions,
   SubmitFeedbackResult,
   SyncMarksResponse,
 } from "./types";
@@ -745,12 +746,31 @@ export function createChatBookStore(
 
   function submitFeedback(
     card: TopicCard,
-    kind: FeedbackKind
+    kind: FeedbackKind,
+    opts?: SubmitFeedbackOptions
   ): SubmitFeedbackResult {
     const currentKind =
       persisted.feedback[card.ref]?.kind ??
       (card.liked ? "like" : card.disliked ? "dislike" : null);
-    const nextKind: FeedbackKind | null = currentKind === kind ? null : kind;
+    const nextKind: FeedbackKind | null = opts?.idempotent
+      ? kind
+      : currentKind === kind
+        ? null
+        : kind;
+
+    if (
+      opts?.idempotent &&
+      nextKind !== null &&
+      persisted.feedback[card.ref]?.kind === nextKind
+    ) {
+      const currentVisibleRef =
+        deck.at >= 0 ? deck.cards[deck.at]?.card?.ref : undefined;
+      return {
+        nextKind,
+        shouldAdvance: nextKind === "dislike" && currentVisibleRef === card.ref,
+      };
+    }
+
     const actionKind: MarkActionKind = nextKind ?? "clear";
     const nowMs = now();
     const atIso = new Date(nowMs).toISOString();
@@ -826,6 +846,10 @@ export function createChatBookStore(
       nextKind,
       shouldAdvance: nextKind === "dislike" && currentVisibleRef === card.ref,
     };
+  }
+
+  function setFeedback(card: TopicCard, kind: FeedbackKind): SubmitFeedbackResult {
+    return submitFeedback(card, kind, { idempotent: true });
   }
 
   function resetPersona(): void {
@@ -1057,6 +1081,7 @@ export function createChatBookStore(
     drawNext,
     setTone,
     submitFeedback,
+    setFeedback,
     resetPersona,
     ingestAmbientSuggestions,
     getAiContext,
